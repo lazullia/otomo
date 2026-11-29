@@ -1,0 +1,26 @@
+{
+  "_comment": "app-bridge の設定例。`_` で始まる鍵は読まない。有効にするときは enabled を true にする。apps を書くと既定の一覧の代わりになる。",
+  "enabled": false,
+  "socket": "/tmp/desk-companion-ext.sock",
+  "poll_s": 30,
+  "long_after_min": 120,
+  "repeat_min": 60,
+  "max_per_streak": 3,
+  "idle_reset_min": 10,
+  "switch_grace_min": 5,
+  "late": "00:30-04:30",
+  "late_after_min": 20,
+  "utc_offset_min": 540,
+  "priority": "low",
+  "others": false,
+  "apps": [
+    {"bundle": "com.apple.dt.Xcode", "say": "Xcode"},
+    {"bundle": "com.microsoft.VSCode", "say": "VS Code"},
+    {"bundle": "com.apple.Terminal", "say": "ターミナル"},
+    {"bundle": "com.googlecode.iterm2", "say": "ターミナル"},
+    {"bundle": "com.apple.QuickTimePlayerX", "say": "動画", "watch": true},
+    {"bundle": "com.colliderli.iina", "say": "動画", "watch": true},
+    {"bundle": "org.videolan.vlc", "say": "動画", "watch": true},
+    {"bundle": "com.apple.TV", "say": "動画", "watch": true}
+  ]
+}

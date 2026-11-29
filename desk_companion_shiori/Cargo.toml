@@ -1,0 +1,19 @@
+[package]
+name = "desk_companion_shiori"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+license = "MIT"
+description = "r166: shiori-bert-jp を Rust / candle で動かし、会話を話題ごとに区切る（既定オフ。本体は夜間だけ載せる）"
+
+[lib]
+name = "desk_companion_shiori"
+path = "src/lib.rs"
+
+[dependencies]
+candle-core = "=0.9.1"
+candle-nn = "=0.9.1"
+candle-transformers = "=0.9.1"
+libc = "0.2"
+unicode-normalization = "0.1"

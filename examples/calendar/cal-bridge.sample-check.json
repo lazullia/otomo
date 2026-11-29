@@ -1,0 +1,8 @@
+{
+  "_comment": "r41: 確かめ用。sample.ics を 2026-11-06 09:45 JST から 60 倍で読み、10:00 の予定の 10 分前（09:50）に 1 回渡す（--stdout で見る）",
+  "enabled": true,
+  "socket": "/tmp/desk-companion-ext.sock",
+  "source": { "ics_file": "examples/calendar/sample.ics" },
+  "clock": { "speed": 60, "start_unix": 1793925900 },
+  "in_meeting": { "enabled": true }
+}

@@ -1,0 +1,19 @@
+From: Billing <billing.canaryaddr11@invoice-desk.test>
+To: owner.canaryaddr00@example.jp
+Subject: CANARY-SUBJECT-11 請求書
+Message-ID: <11.canaryaddr@invoice-desk.test>
+Authentication-Results: mx.example.net; spf=fail smtp.mailfrom=invoice-desk.test; dkim=none header.d=invoice-desk.test; dmarc=fail header.from=invoice-desk.test
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="MIX-0011"
+
+--MIX-0011
+Content-Type: text/plain; charset=utf-8
+
+CANARY-BODY-11 請求書を添付します。至急ご確認ください。
+--MIX-0011
+Content-Type: application/octet-stream; name="=?UTF-8?B?6KuL5rGC5pu4LnBkZi5leGU=?="
+Content-Disposition: attachment; filename*=UTF-8''%E8%AB%8B%E6%B1%82%E6%9B%B8%2E%70%64%66%2E%65%78%65
+Content-Transfer-Encoding: base64
+
+TVogQ0FOQVJZLUFUVEFDSC0xMSBub3QgYSByZWFsIHByb2dyYW0=
+--MIX-0011--

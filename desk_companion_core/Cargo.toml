@@ -1,0 +1,11 @@
+[package]
+name = "desk_companion_core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.85"
+publish = false
+description = "desk-companion: read a model's values through the official Live2D Cubism Core C API (library loaded at run time; the Core itself is not included)"
+
+[dependencies]
+libloading = "0.8"

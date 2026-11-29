@@ -1,0 +1,17 @@
+[package]
+name = "desk_companion_mail"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.85"
+publish = false
+description = "desk-companion r42: mail-bridge (local .eml / Maildir -> one-line JSON events on the companion's --ext-events Unix socket; sender-only notices and rule-based suspicious-mail notices). Off by default"
+
+[[bin]]
+name = "mail-bridge"
+path = "src/bin/mail-bridge.rs"
+
+[dependencies]
+# 本体・ha-bridge・cal-bridge と同じ版。新しい crate は増やさない（Cargo.lock の依存は変わらない）
+serde_json = "1.0.154"
+desk_companion_bridge = { path = "../desk_companion_bridge" }

@@ -1,0 +1,18 @@
+From: "Taro Yamada" <taro.canaryaddr01@example.com>
+To: owner.canaryaddr00@example.jp
+Reply-To: <taro.canaryaddr09@spoof-reply.invalid>
+Subject: CANARY-SUBJECT-09 写真
+Message-ID: <09.canaryaddr@spoof.invalid>
+Authentication-Results: mx.example.net; spf=fail smtp.mailfrom=example.com; dkim=fail header.d=example.com; dmarc=fail header.from=example.com
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="ALT-0001"
+
+--ALT-0001
+Content-Type: text/plain; charset=utf-8
+
+CANARY-BODY-09 写真を見て。ログインして確認してね。
+--ALT-0001
+Content-Type: text/html; charset=utf-8
+
+<p>CANARY-BODY-09 写真を見て</p><a href="https://photos.lookalike-share.test/canary-url-09">https://photos.example.com/album</a>
+--ALT-0001--

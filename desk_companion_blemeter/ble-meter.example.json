@@ -1,0 +1,12 @@
+{
+  "_comment": "ble-meter の設定例（既定オフ）。mac は ble-meter --scan で調べる。手順は docs/ble-meter.md",
+  "enabled": false,
+  "mac": "B0:E9:FE:9B:79:0C",
+  "ha_url": "http://127.0.0.1:8123",
+  "token_file": "/Users/example/desk-companion/ha/token",
+  "entity_prefix": "sensor.desk_meter",
+  "name": "机の温湿度計",
+  "every_s": 300,
+  "change_s": 60,
+  "lost_s": 1800
+}

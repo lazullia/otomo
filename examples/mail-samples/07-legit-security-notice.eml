@@ -1,0 +1,17 @@
+From: Service Security <security.canaryaddr07@service.example>
+To: owner.canaryaddr00@example.jp
+Subject: CANARY-SUBJECT-07 【重要】新しい端末からのログイン
+Message-ID: <07.canaryaddr@service.example>
+Authentication-Results: mx.example.net; spf=pass smtp.mailfrom=service.example; dkim=pass header.d=service.example; dmarc=pass header.from=service.example
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="ALT-0001"
+
+--ALT-0001
+Content-Type: text/plain; charset=utf-8
+
+CANARY-BODY-07 異常なログインを検知しました。心当たりがなければ本人確認をしてください。 https://account.service.example/canary-url-07
+--ALT-0001
+Content-Type: text/html; charset=utf-8
+
+<p>CANARY-BODY-07 異常なログインを検知しました。</p><a href="https://account.service.example/canary-url-07">https://account.service.example/security</a>
+--ALT-0001--

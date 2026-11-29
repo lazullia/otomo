@@ -1,0 +1,32 @@
+{
+  "_comment": "r154: ticker-bridge の設定例。`_` で始まる鍵は説明で読まない。有効にするときは enabled を true にし、snapshot_file を Tech Ticker の書き出し先に合わせる。",
+  "enabled": false,
+  "snapshot_file": "/Users/example/desk-companion/cache/ticker-snapshot.json",
+  "socket": "/tmp/desk-companion-ext.sock",
+  "poll_s": 60,
+  "threshold_pct": 3.0,
+  "max_age_s": 900,
+  "symbols": null,
+  "quiet": "22:00-07:00",
+  "utc_offset_min": 540,
+  "state_file": "/Users/example/desk-companion/cache/ticker-state.json",
+  "digest": true,
+  "priority": "normal",
+  "prompt": "相手が見ている株の銘柄が大きく動いたことを、銘柄名と上げ下げの幅だけ短く伝えてください。売買のすすめはしないでください。",
+  "fallback": "{say}よ。大きく動いてるね。",
+  "digest_prompt": "昨夜の株で大きく動いた銘柄と上げ下げの幅だけを短く伝えてください。売買のすすめはしないでください。",
+  "digest_fallback": "昨夜の株は、{say}よ。",
+  "quota": {
+    "_comment": "r157: AI の利用枠（Antigravity / Claude Code）の残りが少ないときの一言。既定オフ。Tech Ticker がスナップショットに quotas / quotas_updated_at を書くようになってから enabled を true にする。",
+    "enabled": false,
+    "threshold_pct": 30,
+    "rearm_margin": 10,
+    "max_age_s": 1800,
+    "digest": true,
+    "priority": "normal",
+    "prompt": "相手が使っているAIの利用枠の残りが少なくなったことを、どの枠かと残りの割合だけ短く伝えてください。買い足しや契約のすすめはしないでください。",
+    "fallback": "{say}よ。",
+    "digest_prompt": "夜のあいだに残りが少なくなったAIの利用枠を、どの枠かと残りの割合だけ短く伝えてください。買い足しや契約のすすめはしないでください。",
+    "digest_fallback": "枠の残りが少ないのは、{say}よ。"
+  }
+}

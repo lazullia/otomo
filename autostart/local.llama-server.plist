@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  r140: llama-server をログインで立ち上げ、落ちたら立て直す LaunchAgent のテンプレート。
+  このリポジトリは入れない・読み込まない。入れ方・外し方は docs/llama-autostart-r140.md（オーナーの手で）。
+  /Users/example は例。オーナーが自分のパスに直してから ~/Library/LaunchAgents/ へ写す（launchd は $HOME を展開しない）。
+  - RunAtLoad: ログイン（読み込み）のときに 1 度立てる
+  - KeepAlive SuccessfulExit=false: 0 以外で終わった・落ちたときだけ立て直す。
+    llama-server.sh は同じポートで既に答えていたら 0 で終わるので、手で立てたものとは二重にならない
+  - ThrottleInterval 30: すぐ落ちるときに読み込みを連打しない（大きなモデルを毎回読み直すので）
+  - ProcessType Interactive: Background だと launchd が CPU・ディスクの読み書きを絞る（優先度を下げる）。
+    llama-server は話しかけへの返事をその場で作るので、遅れが直に聞こえる。モデルの読み込み（数 GB）も遅くなる。だから Interactive
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>local.llama-server</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/zsh</string>
+    <string>/Users/example/desk-companion/repo/autostart/llama-server.sh</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>DC_LLAMA_BIN</key>
+    <string>/Users/example/cpm/llama/llama-b11818/llama-server</string>
+    <key>DC_LLAMA_MODEL</key>
+    <string>/Users/example/models/gemma-4-26b-a4b-it-qat-q4_0.gguf</string>
+    <key>DC_TRIAL</key>
+    <string>/Users/example/desk-companion</string>
+    <key>PATH</key>
+    <string>/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>WorkingDirectory</key>
+  <string>/Users/example/desk-companion</string>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
+  <key>ProcessType</key>
+  <string>Interactive</string>
+  <!-- llama-server.sh が自分のログ（$DC_TRIAL/logs/llama-server-MMDD.log）に書く。ここはスクリプトがログを開く前の失敗だけ -->
+  <key>StandardOutPath</key>
+  <string>/Users/example/desk-companion/logs/llama-server.launchd.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/example/desk-companion/logs/llama-server.launchd.log</string>
+</dict>
+</plist>

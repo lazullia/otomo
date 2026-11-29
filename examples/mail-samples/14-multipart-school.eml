@@ -1,0 +1,18 @@
+From: School Office <office.canaryaddr14@school.example.jp>
+To: owner.canaryaddr00@example.jp
+Subject: CANARY-SUBJECT-14
+Importance: high
+Message-ID: <14.canaryaddr@school.example.jp>
+Authentication-Results: mx.example.net; spf=pass smtp.mailfrom=school.example.jp; dkim=pass header.d=school.example.jp; dmarc=pass header.from=school.example.jp
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="ALT-0001"
+
+--ALT-0001
+Content-Type: text/plain; charset=utf-8
+
+CANARY-BODY-14 保護者会のお知らせ
+--ALT-0001
+Content-Type: text/html; charset=utf-8
+
+<p>CANARY-BODY-14 保護者会のお知らせ</p>
+--ALT-0001--

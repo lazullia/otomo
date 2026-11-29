@@ -1,0 +1,30 @@
+[package]
+name = "desk_companion_task"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.85"
+publish = false
+description = "desk-companion r158: task-runner (job files from the companion's --task-queue -> claude -p (read-only tools) / agy -p --sandbox -> one inbox JSON) and task-cal (job states -> Google Calendar events). Off by default"
+
+[[bin]]
+name = "task-runner"
+path = "src/bin/task-runner.rs"
+
+[[bin]]
+name = "task-cal"
+path = "src/bin/task-cal.rs"
+
+[[bin]]
+name = "agent-notify"
+path = "src/bin/agent-notify.rs"
+
+[[bin]]
+name = "gemini-search"
+path = "src/bin/gemini-search.rs"
+
+[dependencies]
+# 本体・他アドオンと同じ版。新しい crate は増やさない（どちらも Cargo.lock に前からある）
+serde_json = "1.0.154"
+# 時間切れの止め（killpg）と、ロックの持ち主が生きているかの確かめ（kill 0）だけに使う
+libc = "0.2.191"

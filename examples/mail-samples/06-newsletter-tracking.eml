@@ -1,0 +1,20 @@
+From: Shop News <news.canaryaddr06@shop.example>
+To: owner.canaryaddr00@example.jp
+Subject: CANARY-SUBJECT-06 【重要】今週だけのセール
+List-Id: <news.shop.example>
+List-Unsubscribe: <https://shop.example/u/canary-url-06d>
+Return-Path: <bounce.canaryaddr06@mailer-tracking.example>
+Message-ID: <06.canaryaddr@shop.example>
+Authentication-Results: mx.example.net; spf=pass smtp.mailfrom=shop.example; dkim=pass header.d=shop.example; dmarc=pass header.from=shop.example
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="ALT-0001"
+
+--ALT-0001
+Content-Type: text/plain; charset=utf-8
+
+CANARY-BODY-06 セールのお知らせ https://click.mailer-tracking.example/canary-url-06a
+--ALT-0001
+Content-Type: text/html; charset=utf-8
+
+<p>会員様 CANARY-BODY-06</p><a href="https://click.mailer-tracking.example/c?u=canary-url-06b">www.shop.example</a><a href="https://click.mailer-tracking.example/c?u=canary-url-06c">今すぐチェック</a><img src="https://click.mailer-tracking.example/o.gif">
+--ALT-0001--

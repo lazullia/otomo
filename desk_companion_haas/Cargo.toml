@@ -1,0 +1,12 @@
+[package]
+name = "desk_companion_haas"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.85"
+publish = false
+description = "desk-companion: Haas-ja-v1.0 recognition through speech.cpp's C API (libspeech, loaded at run time)"
+
+[dependencies]
+desk_companion_proto = { path = "../desk_companion_proto" }
+libloading = "0.8"

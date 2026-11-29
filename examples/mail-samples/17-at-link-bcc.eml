@@ -1,0 +1,15 @@
+From: =?UTF-8?B?c3VwcG9ydEBleGFtcGxlLXBheS5leGFtcGxl?= <x.canaryaddr17@random-sender.test>
+Subject: CANARY-SUBJECT-17
+Message-ID: <17.canaryaddr@random-sender.test>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="ALT-0001"
+
+--ALT-0001
+Content-Type: text/plain; charset=utf-8
+
+CANARY-BODY-17
+--ALT-0001
+Content-Type: text/html; charset=utf-8
+
+<a href="https://www.example-pay.example@198.51.100.7/canary-url-17">お支払いの確認</a>
+--ALT-0001--

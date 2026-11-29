@@ -1,0 +1,37 @@
+{
+  "_comment": "夜に静かにして、暗い部屋では間引き、朝の一言だけは夜間の無音の例外にするときの ha-bridge 側。夜間の無音・暗い間の方針・朝の例外は本体の --ext-*（examples/ha-rules/README.md）。トークンは書かない。",
+  "url": "ws://127.0.0.1:8123/api/websocket",
+  "socket": "/tmp/desk-companion-ext.sock",
+  "rules": [
+    {
+      "_comment": "朝の一言に座席が要る。おかえりと座りっぱなしはこの例ではオフ。",
+      "name": "seat",
+      "type": "seat",
+      "enabled": true,
+      "entity": "binary_sensor.desk_seat",
+      "debounce_s": 2.5,
+      "min_interval_s": 1800,
+      "priority": "normal",
+      "prompt": "机の前に座った相手に、短く声をかけてください。",
+      "fallback": "おかえり、また一緒にがんばろうね。",
+      "return": { "enabled": false, "after_s": 600 },
+      "morning": {
+        "enabled": true,
+        "window": "04:00-11:00",
+        "min_away_s": 7200,
+        "unknown_away_ok": true,
+        "temp_entity": "sensor.room_temperature",
+        "co2_entity": "sensor.room_co2"
+      },
+      "sitting_long": { "enabled": false, "after_s": 5400, "repeat_s": 5400, "away_debounce_s": 120 }
+    },
+    {
+      "_comment": "暗さは話す知らせではない。本体が --ext-dark-policy thin のとき使う。",
+      "name": "light",
+      "type": "dark",
+      "enabled": true,
+      "entity": "light.desk_room"
+    }
+  ],
+  "utc_offset_min": 540
+}

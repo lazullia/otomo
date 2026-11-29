@@ -1,0 +1,10 @@
+From: =?UTF-8?B?6Iqx5a2Q?= <hanako.canaryaddr12@example.org>
+To: owner.canaryaddr00@example.jp
+Subject: =?UTF-8?B?Q0FOQVJZLVNVQkpFQ1QtMTIg5pel5pys6Kqe44Gu5Lu25ZCN44Gn44GZ?= =?UTF-8?Q?=E3=81=A7=E3=81=99?=
+Message-ID: <12.canaryaddr@example.org>
+Authentication-Results: mx.example.net; spf=pass smtp.mailfrom=example.org; dkim=pass header.d=example.org; dmarc=pass header.from=example.org
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: base64
+
+Q0FOQVJZLUJPRFktMTIg44GT44KT44Gr44Gh44Gv

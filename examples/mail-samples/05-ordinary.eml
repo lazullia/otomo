@@ -1,0 +1,9 @@
+From: Club News <club.canaryaddr05@club.example.org>
+To: owner.canaryaddr00@example.jp
+Subject: CANARY-SUBJECT-05 来月の予定
+Message-ID: <05.canaryaddr@club.example.org>
+Authentication-Results: mx.example.net; spf=pass smtp.mailfrom=club.example.org; dkim=pass header.d=club.example.org; dmarc=pass header.from=club.example.org
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+
+CANARY-BODY-05 来月の集まりは第2土曜です。

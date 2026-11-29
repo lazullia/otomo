@@ -1,0 +1,10 @@
+From: "Shop Desk" <desk.canaryaddr03@shop.example>
+To: owner.canaryaddr00@example.jp
+Subject: CANARY-SUBJECT-03
+X-Gmail-Labels: Inbox,Important
+Message-ID: <03.canaryaddr@shop.example>
+Authentication-Results: mx.example.net; spf=pass smtp.mailfrom=shop.example; dkim=pass header.d=shop.example; dmarc=pass header.from=shop.example
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+
+CANARY-BODY-03 ご注文の確認です。

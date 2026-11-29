@@ -1,0 +1,12 @@
+{
+  "_comment": "task-cal の設定例（既定オフ）。task-runner の作業の状態を Google カレンダーの予定にする。用意の手順は docs/task-cal.md",
+  "enabled": false,
+  "queue_dir": "/Users/example/desk-companion/task-queue",
+  "state_dir": "/Users/example/desk-companion/task-cal",
+  "key_file": "/Users/example/desk-companion/secrets/task-cal-sa.json",
+  "calendar_id": "xxxxxxxx@group.calendar.google.com",
+  "log_file": "/Users/example/desk-companion/logs/task-cal.log",
+  "runner_log": "/Users/example/desk-companion/logs/task-runner.log",
+  "poll_s": 5,
+  "running_refresh_s": 300
+}

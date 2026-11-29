@@ -1,0 +1,9 @@
+[package]
+name = "desk_companion_proto"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+rust-version = "1.85"
+description = "desk-companion: 5-state types, switching logic, lip sync and vowel analysis (std only)"
+

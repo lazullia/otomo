@@ -1,0 +1,38 @@
+[package]
+name = "desk_companion_app"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+license = "MIT"
+publish = false
+description = "desk-companion: local voice & memory desktop companion (optional Live2D extension via --features live2d)"
+
+[features]
+default = []
+live2d = ["dep:desk_companion_l2d", "dep:minifb"]
+
+[[bin]]
+name = "companion"
+path = "src/bin/companion/main.rs"
+
+[[example]]
+name = "expr_preview"
+required-features = ["live2d"]
+
+[dependencies]
+desk_companion_proto = { path = "../desk_companion_proto" }
+desk_companion_l2d = { path = "../desk_companion_l2d", optional = true }
+desk_companion_haas = { path = "../desk_companion_haas" }
+desk_companion_shiori = { path = "../desk_companion_shiori" }
+desk_companion_task = { path = "../desk_companion_task" }
+serde_json = "1.0.154"
+cpal = "0.18.2"
+minifb = { version = "0.29.0", default-features = false, features = ["x11"], optional = true }
+png = "0.18"
+
+# Mac だけ: Irodori が使えないときの代わりの声（OS の声。メモリの中だけ）
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+block2 = "0.6.2"
+objc2-foundation = { version = "0.3.2", features = ["NSString", "NSRunLoop", "NSDate", "NSObject", "block2"] }
+objc2-avf-audio = { version = "0.3.2", features = ["AVSpeechSynthesis", "AVAudioBuffer", "AVAudioFormat", "AVAudioTypes", "AVAudioChannelLayout", "block2"] }

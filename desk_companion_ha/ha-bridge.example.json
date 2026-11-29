@@ -1,0 +1,122 @@
+{
+  "_comment": "ha-bridge の編集用の例。トークンは書かない（環境変数 HA_TOKEN か、リポジトリの外の token_file。権限 0600）。`_` で始まる鍵は説明で、読まない。起動前に ha-bridge --check-config このファイル。くわしくは docs/ha-rules-config.md と examples/ha-rules/。",
+  "_comment_connect": "接続。url と socket だけ自分の環境に替える。token_file は空のままなら HA_TOKEN。",
+  "url": "ws://127.0.0.1:8123/api/websocket",
+  "socket": "/tmp/desk-companion-ext.sock",
+  "backoff_min_s": 1,
+  "backoff_max_s": 60,
+  "ping_s": 30,
+  "_comment_rules": "ルール。enabled が true のものだけ動く。値は仮。seat と temp_low は enabled を書かないと有効（r36 の既定）。この例は写して起動しても黙るよう、全部 false を明示してある。",
+  "rules": [
+    {
+      "_comment": "座席。entity は HA の entity_id。おかえり・朝・座りっぱなしはこの中。",
+      "name": "seat",
+      "type": "seat",
+      "enabled": false,
+      "entity": "binary_sensor.desk_seat",
+      "dark_entity": "light.desk_room",
+      "debounce_s": 2.5,
+      "min_interval_s": 1800,
+      "priority": "normal",
+      "prompt": "机の前に座った相手に、短く声をかけてください。",
+      "fallback": "おかえり、また一緒にがんばろうね。",
+      "return": {
+        "_comment": "離席 after_s 秒以上のあと戻ったとき。座席の最小間隔は使わない。",
+        "enabled": false,
+        "after_s": 600,
+        "_phone": "phone_entity（例 person.me）を書くと、離れている間に iPhone が家の外に phone_out_s 秒以上いて、今は家のときだけおかえり。",
+        "phone_out_s": 600
+      },
+      "morning": {
+        "_comment": "朝の窓。state_file はリポジトリの外（例 ~/.config/desk-companion/morning-state）。無ければメモリの中だけ。",
+        "enabled": false,
+        "window": "04:00-11:00",
+        "min_away_s": 7200,
+        "unknown_away_ok": true,
+        "temp_entity": "sensor.room_temperature",
+        "co2_entity": "sensor.room_co2"
+      },
+      "sitting_long": {
+        "_comment": "座ったまま after_s 秒で一声、以後 repeat_s ごと。away_debounce_s 以内の離席は座り続け。",
+        "enabled": false,
+        "after_s": 5400,
+        "repeat_s": 5400,
+        "away_debounce_s": 120
+      }
+    },
+    {
+      "_comment": "寒さ。below 未満で一声。below+rearm_margin 以上で再武装。冷却 cooldown_s。",
+      "name": "cold",
+      "type": "temp_low",
+      "enabled": false,
+      "entity": "sensor.room_temperature",
+      "below": 18.0,
+      "rearm_margin": 1.0,
+      "cooldown_s": 1800,
+      "priority": "high",
+      "prompt": "部屋の気温が下がってきたことを伝え、暖かくするように短く気づかってください。",
+      "fallback": "部屋が{value}度まで下がったよ、暖かくしてね。"
+    },
+    {
+      "_comment": "r152: 暑さ。above を超えたら一声。above-rearm_margin 未満で再武装。冷却 cooldown_s。単位 ℃。",
+      "name": "hot",
+      "type": "temp_high",
+      "enabled": false,
+      "entity": "sensor.room_temperature",
+      "above": 28.0,
+      "rearm_margin": 1.0,
+      "cooldown_s": 3600,
+      "priority": "low",
+      "prompt": "部屋が暑くなってきたことを伝え、水分補給や冷房・換気をすすめてください。",
+      "fallback": "室温が{value}度まで上がったよ、水分とって涼しくしよう。"
+    },
+    {
+      "_comment": "二酸化炭素。above を超えたら。rearm_margin だけ下がると再武装。単位 ppm。",
+      "name": "co2",
+      "type": "co2",
+      "enabled": false,
+      "entity": "sensor.room_co2",
+      "above": 1000,
+      "rearm_margin": 100,
+      "cooldown_s": 1800,
+      "priority": "normal",
+      "prompt": "部屋の二酸化炭素が多くなってきたことを伝え、換気をすすめてください。",
+      "fallback": "二酸化炭素が{value}ppmになったよ、窓を開けて換気しよう。"
+    },
+    {
+      "_comment": "乾燥。below 未満。単位 %。",
+      "name": "dry",
+      "type": "humidity_low",
+      "enabled": false,
+      "entity": "sensor.room_humidity",
+      "below": 30,
+      "rearm_margin": 5,
+      "cooldown_s": 3600,
+      "priority": "low",
+      "prompt": "部屋が乾燥してきたことを伝え、のどや肌を気づかってください。",
+      "fallback": "湿度が{value}%まで下がったよ、水分をとってね。"
+    },
+    {
+      "_comment": "気圧。window_s の間の上下が delta hPa 以上。話したら履歴を今の値から数え直す。",
+      "name": "pressure",
+      "type": "pressure_change",
+      "enabled": false,
+      "entity": "sensor.room_pressure",
+      "window_s": 10800,
+      "delta": 4,
+      "cooldown_s": 10800,
+      "priority": "normal",
+      "prompt": "気圧が急に変わったことを伝え、何ヘクトパスカル上がったか下がったかを、数字で一言に入れて、体調を気づかってください。",
+      "fallback": "気圧が{value}ヘクトパスカル{dir}よ、体調に気をつけてね。"
+    },
+    {
+      "_comment": "暗さ。照明の on/off。照度なら entity を sensor.room_illuminance にし lux_below を 30 など。これは話す知らせではなく、本体の --ext-dark-policy が使う。",
+      "name": "light",
+      "type": "dark",
+      "enabled": false,
+      "entity": "light.desk_room"
+    }
+  ],
+  "_comment_global": "全体。朝の日付と窓の時刻は utc_offset_min（分。日本は 540）。clock は実時間のとき書かない。確かめ用は examples/ha-rules/test-clock.json。",
+  "utc_offset_min": 540
+}

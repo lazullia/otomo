@@ -1,0 +1,16 @@
+[package]
+name = "desk_companion_apps"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.85"
+publish = false
+description = "desk-companion: app-bridge (frontmost app name and usage time on macOS -> one-line JSON events on the companion's --ext-events Unix socket). Reads no screen. Off by default"
+
+[[bin]]
+name = "app-bridge"
+path = "src/bin/app-bridge.rs"
+
+[dependencies]
+serde_json = "1.0.154"
+desk_companion_bridge = { path = "../desk_companion_bridge" }

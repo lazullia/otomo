@@ -1,0 +1,32 @@
+{
+  "_comment": "r37 統合の台本。ha-bridge の時計は 600 倍（実 1 秒 = 10 分、05:00 JST から。bridge は模擬の 0.5 秒後に始まる）。括弧は ha-bridge の時刻のめやす",
+  "initial": {"binary_sensor.desk_seat": "off", "sensor.room_temperature": "19.0", "sensor.room_co2": "800",
+              "sensor.room_humidity": "45", "sensor.room_pressure": "1013", "light.desk_room": "on"},
+  "steps": [
+    {"at": 1.0, "entity": "sensor.room_co2", "state": "1050", "_c": "(05:05) 上限を超えた → co2"},
+    {"at": 1.5, "entity": "sensor.room_co2", "state": "1100"},
+    {"at": 2.0, "entity": "sensor.room_co2", "state": "950", "_c": "900 未満でない → 再待機しない"},
+    {"at": 2.5, "entity": "sensor.room_co2", "state": "1020", "_c": "ヒステリシスの中の再超え → 黙る"},
+    {"at": 3.0, "entity": "sensor.room_co2", "state": "880", "_c": "再待機"},
+    {"at": 3.2, "entity": "sensor.room_co2", "state": "unavailable"},
+    {"at": 3.5, "entity": "sensor.room_co2", "state": "1010", "_c": "(05:30) 冷却 30 分の中 → 黙る"},
+    {"at": 5.0, "entity": "sensor.room_co2", "state": "1005", "_c": "(05:45) 冷却の後 → co2"},
+    {"at": 5.5, "entity": "sensor.room_humidity", "state": "29", "_c": "乾燥 → humidity_low"},
+    {"at": 6.0, "entity": "sensor.room_pressure", "state": "1011"},
+    {"at": 7.0, "entity": "sensor.room_pressure", "state": "1008.5", "_c": "3 時間の窓で 4.5 下がった → pressure_change"},
+    {"at": 8.0, "entity": "binary_sensor.desk_seat", "state": "on", "_c": "(06:15) 朝の時間帯の前・離れた長さが分からない → seat"},
+    {"at": 8.5, "entity": "binary_sensor.desk_seat", "state": "off"},
+    {"at": 10.0, "entity": "light.desk_room", "state": "off", "_c": "context dark"},
+    {"at": 10.5, "entity": "light.desk_room", "state": "on", "_c": "context bright"},
+    {"at": 13.0, "entity": "binary_sensor.desk_seat", "state": "on", "_c": "(07:05) その日最初の朝の座席 → morning だけ（return は出さない）"},
+    {"at": 13.3, "entity": "binary_sensor.desk_seat", "state": "off"},
+    {"at": 13.35, "entity": "binary_sensor.desk_seat", "state": "on", "_c": "短い離席（120 秒以内）→ 座り続け・黙る"},
+    {"at": 22.6, "entity": "binary_sensor.desk_seat", "state": "off", "_c": "(08:36) この前に 90 分で sitting_long"},
+    {"at": 24.1, "entity": "binary_sensor.desk_seat", "state": "on", "_c": "15 分離れて戻る → return"},
+    {"at": 24.5, "entity": "binary_sensor.desk_seat", "state": "off"},
+    {"at": 25.0, "entity": "binary_sensor.desk_seat", "state": "on", "_c": "5 分で戻る → 従来の座席の判定（30 分未満）→ 黙る"},
+    {"at": 25.5, "disconnect": true},
+    {"at": 28.5, "entity": "binary_sensor.desk_seat", "state": "on", "_c": "つなぎ直しの後（すでに on）→ 黙る"}
+  ],
+  "linger": 2.0
+}

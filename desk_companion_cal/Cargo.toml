@@ -1,0 +1,17 @@
+[package]
+name = "desk_companion_cal"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.85"
+publish = false
+description = "desk-companion r41: cal-bridge (ICS calendar -> one-line JSON events on the companion's --ext-events Unix socket). Off by default"
+
+[[bin]]
+name = "cal-bridge"
+path = "src/bin/cal-bridge.rs"
+
+[dependencies]
+# 本体・ha-bridge と同じ版。新しい crate は増やさない（Cargo.lock の依存は変わらない）
+serde_json = "1.0.154"
+desk_companion_bridge = { path = "../desk_companion_bridge" }

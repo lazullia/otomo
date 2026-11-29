@@ -1,0 +1,23 @@
+{
+  "_comment": "r37 統合の確かめ用（模擬サーバー 127.0.0.1:18123）。時計は 600 倍（実 1 秒 = 10 分）で 05:00 JST から。しきい値は仮の既定のまま",
+  "url": "ws://127.0.0.1:18123/api/websocket",
+  "socket": "（test_rules_r37.py が作業フォルダのパスに置き換える）",
+  "backoff_min_s": 0.3,
+  "backoff_max_s": 1,
+  "ping_s": 1,
+  "utc_offset_min": 540,
+  "clock": {"speed": 600, "start_unix": 1793822400},
+  "rules": [
+    {"name": "seat", "type": "seat", "entity": "binary_sensor.desk_seat", "debounce_s": 2.5, "min_interval_s": 1800,
+     "priority": "normal", "prompt": "机の前に座った相手に、短く声をかけてください。", "fallback": "おかえり、また一緒にがんばろうね。",
+     "return": {"enabled": true},
+     "morning": {"enabled": true, "window": "07:00-11:00", "min_away_s": 0, "_comment": "r38 の既定（04:00-11:00・120 分）でなく r37 の値に固定", "temp_entity": "sensor.room_temperature", "co2_entity": "sensor.room_co2"},
+     "sitting_long": {"enabled": true}},
+    {"name": "cold", "type": "temp_low", "entity": "sensor.room_temperature", "below": 18.0, "rearm_margin": 1.0, "cooldown_s": 1800,
+     "priority": "high", "prompt": "部屋の気温が下がってきたことを伝え、暖かくするように短く気づかってください。", "fallback": "部屋が{value}度まで下がったよ、暖かくしてね。"},
+    {"name": "co2", "type": "co2", "enabled": true, "entity": "sensor.room_co2"},
+    {"name": "dry", "type": "humidity_low", "enabled": true, "entity": "sensor.room_humidity"},
+    {"name": "pressure", "type": "pressure_change", "enabled": true, "entity": "sensor.room_pressure"},
+    {"name": "light", "type": "dark", "enabled": true, "entity": "light.desk_room"}
+  ]
+}

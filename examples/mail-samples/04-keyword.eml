@@ -1,0 +1,9 @@
+From: Builder Office <office.canaryaddr04@builder.example>
+To: owner.canaryaddr00@example.jp
+Subject: CANARY-SUBJECT-04 お見積もりの件
+Message-ID: <04.canaryaddr@builder.example>
+Authentication-Results: mx.example.net; spf=pass smtp.mailfrom=builder.example; dkim=pass header.d=builder.example; dmarc=pass header.from=builder.example
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+
+CANARY-BODY-04 リフォームの見積もりをお送りします。

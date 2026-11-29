@@ -1,0 +1,17 @@
+{
+  "_comment": "r42 厳しめ（見逃しを減らす代わりに誤検知が増える）。強い信号 1 種類でも点数が高ければ知らせる。既定はオフ",
+  "enabled": false,
+  "socket": "/tmp/desk-companion-ext.sock",
+  "dirs": ["examples/mail-samples"],
+  "notify": {
+    "senders": [{ "match": "taro.canaryaddr01@example.com", "alias": "たろう" }]
+  },
+  "suspicious": {
+    "threshold": 5,
+    "min_strong": 1,
+    "max_per_day": 5,
+    "domain_window_min": 60,
+    "shorteners": ["short-link.example", "bit.ly", "tinyurl.com", "t.co", "goo.gl", "is.gd", "ow.ly", "buff.ly", "cutt.ly"],
+    "weights": { "LINK_PUNYCODE": 3, "ATTACH_DOUBLE_EXT": 3, "URGENT_MANY": 3 }
+  }
+}

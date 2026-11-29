@@ -1,0 +1,37 @@
+{
+  "_comment": "r152: 部屋の温度（寒さ・暑さ）と乾燥の声かけ。トークンは書かない。HA_TOKEN か、リポジトリの外の token_file。",
+  "url": "ws://127.0.0.1:8123/api/websocket",
+  "socket": "/tmp/desk-companion-ext.sock",
+  "rules": [
+    {
+      "name": "cold",
+      "type": "temp_low",
+      "enabled": true,
+      "entity": "sensor.co2sensa_wen_shi_du_ji_0c_temperature",
+      "below": 18.0,
+      "rearm_margin": 1.0,
+      "cooldown_s": 3600,
+      "priority": "low",
+      "prompt": "部屋の気温が下がってきたことを伝え、暖かくするように短く気づかってください。",
+      "fallback": "部屋が{value}度まで下がったよ、暖かくしてね。"
+    },
+    {
+      "name": "hot",
+      "type": "temp_high",
+      "enabled": true,
+      "entity": "sensor.co2sensa_wen_shi_du_ji_0c_temperature",
+      "above": 28.0,
+      "cooldown_s": 3600
+    },
+    {
+      "name": "dry",
+      "type": "humidity_low",
+      "enabled": true,
+      "entity": "sensor.co2sensa_wen_shi_du_ji_0c_humidity",
+      "below": 35.0,
+      "rearm_margin": 5.0,
+      "cooldown_s": 7200
+    }
+  ],
+  "utc_offset_min": 540
+}

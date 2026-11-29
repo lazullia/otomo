@@ -1,0 +1,17 @@
+From: Partner <partner.canaryaddr10@partner.example>
+To: owner.canaryaddr00@example.jp
+Subject: CANARY-SUBJECT-10 資料
+Message-ID: <10.canaryaddr@partner.example>
+Authentication-Results: mx.example.net; spf=pass smtp.mailfrom=partner.example; dkim=pass header.d=partner.example; dmarc=pass header.from=partner.example
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="ALT-0001"
+
+--ALT-0001
+Content-Type: text/plain; charset=utf-8
+
+CANARY-BODY-10 資料はこちら
+--ALT-0001
+Content-Type: text/html; charset=utf-8
+
+<p>CANARY-BODY-10</p><a href="https://files.partner-storage.example/canary-url-10">https://docs.example.org/report</a>
+--ALT-0001--

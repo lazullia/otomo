@@ -1,0 +1,17 @@
+{
+  "_comment": "r42 ゆるめ（誤検知をさらに減らす。正規の通知・メルマガ・「重要」の多い取引先向け）。強い信号 3 種類が要る。既定はオフ",
+  "enabled": false,
+  "socket": "/tmp/desk-companion-ext.sock",
+  "dirs": ["examples/mail-samples"],
+  "notify": {
+    "senders": [{ "match": "taro.canaryaddr01@example.com", "alias": "たろう" }]
+  },
+  "suspicious": {
+    "threshold": 9,
+    "min_strong": 3,
+    "max_per_day": 2,
+    "trusted_domains": ["service.example", "shop.example"],
+    "tracking_domains": ["mailer-tracking.example"],
+    "weights": { "URGENT": 0, "URGENT_MANY": 1, "GENERIC_GREETING": 0, "RETURN_PATH_MISMATCH": 0, "AUTH_NONE": 0 }
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "_comment": "agent-notify の設定例（既定オフ）。Claude Code・Gemini（agy）の hooks から呼び、確認待ちと長い作業の終わりをルナに言ってもらう。用意の手順は docs/agent-notify.md",
+  "enabled": false,
+  "socket": "/tmp/desk-companion-ext.sock",
+  "state_dir": "/Users/example/desk-companion/agent-notify",
+  "long_s": 300,
+  "wait_after_s": 60,
+  "wait_every_s": 600,
+  "skip_dirs": ["/Users/example/desk-companion/task-work", "/Users/example/agent-work"],
+  "log_file": "/Users/example/desk-companion/logs/agent-notify.log"
+}

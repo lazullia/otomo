@@ -1,0 +1,17 @@
+[package]
+name = "desk_companion_ticker"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.85"
+publish = false
+description = "desk-companion r154: ticker-bridge (Tech Ticker snapshot JSON -> one-line JSON events on the companion's --ext-events Unix socket). Off by default"
+
+[[bin]]
+name = "ticker-bridge"
+path = "src/bin/ticker-bridge.rs"
+
+[dependencies]
+# 本体・他アドオンと同じ版。新しい crate は増やさない（Cargo.lock の依存は変わらない）
+serde_json = "1.0.154"
+desk_companion_bridge = { path = "../desk_companion_bridge" }

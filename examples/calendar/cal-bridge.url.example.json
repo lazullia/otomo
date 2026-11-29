@@ -1,0 +1,8 @@
+{
+  "_comment": "r41: 秘密の URL（Google カレンダーの「非公開 URL（iCal 形式）」など）から取る例。URL は環境変数 CAL_ICS_URL に入れる（または url_env の代わりに url_file: リポジトリの外の 0600 のファイル）。取得は curl を子プロセスで呼ぶ。実 URL では未確認",
+  "enabled": false,
+  "socket": "/tmp/desk-companion-ext.sock",
+  "source": { "url_env": "CAL_ICS_URL" },
+  "reload_s": 600,
+  "pre_event": { "lead_min_list": [10] }
+}

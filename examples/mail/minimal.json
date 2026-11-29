@@ -1,0 +1,9 @@
+{
+  "_comment": "r42 mail-bridge の最小の設定。既定はオフ（使うときに enabled を true に）。送り主 1 人だけ。怪しいメールの判定は既定値（保守的）。パスワード・トークン・サーバーは書けない（ローカルの .eml / Maildir だけを読む）",
+  "enabled": false,
+  "socket": "/tmp/desk-companion-ext.sock",
+  "dirs": ["examples/mail-samples"],
+  "notify": {
+    "senders": [{ "match": "taro.canaryaddr01@example.com", "alias": "たろう" }]
+  }
+}

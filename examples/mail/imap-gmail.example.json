@@ -1,0 +1,18 @@
+{
+  "_comment": "r44 Gmail の IMAP で使う例（既定オフ。username と password_file は架空の置き場所）。アプリ パスワードはここに書かず、リポジトリの外の 0600 のファイルに空白なしの 1 行で置く。読み取りだけ。実際の Gmail では未確認。docs/mail-imap-gmail-r44.md",
+  "enabled": false,
+  "socket": "/tmp/desk-companion-ext.sock",
+  "source": {
+    "type": "imap",
+    "url_host": "imap.gmail.com",
+    "port": 993,
+    "mailbox": "INBOX",
+    "username": "you@example.com",
+    "password_file": "/path/outside/the/repo/gmail-app-password.pass",
+    "state_file": "/path/outside/the/repo/mail-imap.state"
+  },
+  "notify": {
+    "senders": [{ "match": "friend@example.com", "alias": "たろう" }],
+    "importance_header": true
+  }
+}

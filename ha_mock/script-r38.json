@@ -1,0 +1,17 @@
+{
+  "_comment": "r38 統合の台本。ha-bridge の時計は 600 倍（01:50 JST から。bridge は模擬の 0.5 秒後に始まる）。括弧は ha-bridge の時刻のめやす",
+  "initial": {"binary_sensor.desk_seat": "off", "sensor.room_temperature": "17.5", "sensor.room_co2": "800"},
+  "steps": [
+    {"at": 1.5, "entity": "binary_sensor.desk_seat", "state": "on", "_c": "(02:00) 時間帯の外 → seat（本体の夜間の無音で捨てる）"},
+    {"at": 2.0, "entity": "binary_sensor.desk_seat", "state": "off"},
+    {"at": 12.5, "entity": "binary_sensor.desk_seat", "state": "on", "_c": "(03:50) 時間帯の外 → return"},
+    {"at": 13.5, "entity": "binary_sensor.desk_seat", "state": "off"},
+    {"at": 15.0, "entity": "binary_sensor.desk_seat", "state": "on", "_c": "(04:15) 時間帯の中だが離席 15 分 → 起床でない → return"},
+    {"at": 15.5, "entity": "binary_sensor.desk_seat", "state": "off"},
+    {"at": 28.5, "entity": "binary_sensor.desk_seat", "state": "on", "_c": "(06:30) 離席 130 分 → morning（07:00 前）"},
+    {"at": 29.0, "entity": "binary_sensor.desk_seat", "state": "off"},
+    {"at": 29.5, "entity": "sensor.room_co2", "state": "1050", "_c": "co2（本体の夜間の無音で捨てる）"},
+    {"at": 30.5, "entity": "binary_sensor.desk_seat", "state": "on", "_c": "(06:50) 1 日 1 回 → return"}
+  ],
+  "linger": 1.5
+}

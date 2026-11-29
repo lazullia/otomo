@@ -1,0 +1,9 @@
+From: =?UTF-8?B?44GK5q+N44GV44KT?= <mom.canaryaddr02@example.net>
+To: owner.canaryaddr00@example.jp
+Subject: =?UTF-8?B?Q0FOQVJZLVNVQkpFQ1QtMDIg5pmp44GU44Gv44KT?=
+Message-ID: <02.canaryaddr@example.net>
+Authentication-Results: mx.example.net; spf=pass smtp.mailfrom=example.net; dkim=pass header.d=example.net; dmarc=pass header.from=example.net
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+
+CANARY-BODY-02 今日は早く帰ってきてね。

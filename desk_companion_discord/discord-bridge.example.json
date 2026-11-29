@@ -1,0 +1,14 @@
+{
+  "_comment": "discord-bridge の設定例。`_` で始まる鍵は説明で読まない。ID は文字列で書く。トークンはこのファイルに書かず、token_file に置く（chmod 600）。",
+  "enabled": false,
+  "token_file": "/Users/example/desk-companion/config/discord-bot-token",
+  "guild_id": "000000000000000000",
+  "owner_user_id": "000000000000000000",
+  "channel_ids": [],
+  "shared_channel_ids": [],
+  "chat_channel_id": null,
+  "report_dir": null,
+  "report_channel_id": null,
+  "report_brief_channel_id": null,
+  "socket": "/tmp/desk-companion-discord.sock"
+}

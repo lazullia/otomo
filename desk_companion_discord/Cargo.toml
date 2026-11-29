@@ -1,0 +1,29 @@
+# discord-bridge は本体のワークスペースの外に置く。serenity・songbird・tokio は重く、libopus を作るのに cmake が要るので、
+# 普段の `cargo test --workspace` にそれを持ち込まないため。ここでは `cargo test` を別に回す（README の「Discord」）。
+[workspace]
+
+[package]
+name = "desk_companion_discord"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.85"
+publish = false
+description = "desk-companion: discord-bridge (joins the owner's Discord voice channel one-on-one and carries the voice to and from the companion over a Unix socket). Off by default"
+
+[[bin]]
+name = "discord-bridge"
+path = "src/bin/discord-bridge.rs"
+
+[dependencies]
+desk_companion_proto = { path = "../desk_companion_proto" }
+desk_companion_bridge = { path = "../desk_companion_bridge" }
+desk_companion_apps = { path = "../desk_companion_apps" }
+serde_json = "1.0.154"
+# 0.6.0 から DAVE（Discord の通話の E2EE。2026-03 から必須）に対応。受け取りも DAVE を解いてから渡す
+songbird = { version = "=0.6.1", default-features = false, features = ["driver", "gateway", "serenity", "rustls", "tungstenite", "receive"] }
+serenity = { version = "0.12", default-features = false, features = ["client", "gateway", "model", "cache", "voice", "rustls_backend"] }
+# songbird は symphonia を既定の機能なしで使うため、RawAdapter（f32 PCM）を読む PCM デコーダをここで足す
+symphonia = { version = "0.5", default-features = false, features = ["pcm"] }
+symphonia-core = "0.5"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal"] }

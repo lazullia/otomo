@@ -1,0 +1,10 @@
+From: "Taro Yamada" <taro.canaryaddr01@example.com>
+To: owner.canaryaddr00@example.jp
+Subject: CANARY-SUBJECT-01 週末の件
+Message-ID: <01.canaryaddr@example.com>
+Authentication-Results: mx.example.net; spf=pass smtp.mailfrom=example.com; dkim=pass header.d=example.com; dmarc=pass header.from=example.com
+Date: Thu, 05 Nov 2026 10:00:00 +0900
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+
+やあ。CANARY-BODY-01 また連絡するね。

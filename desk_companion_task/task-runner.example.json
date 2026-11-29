@@ -1,0 +1,16 @@
+{
+  "_comment": "r158: task-runner の設定例（既定オフ）。本体を --task-ask --task-queue <queue_dir> で動かし、ここを enabled: true にして `task-runner --config このファイル` を常駐させると、聞き返しで「うん」と言った頼みだけを claude -p（読むだけ・調べるだけの道具）か agy -p --sandbox に渡し、結果を inbox に置く。外に出るのは頼みの文だけ。timeout_s は 0 = 時間の上限なし（既定。作業によってかかる時間が違うため。「さっきの依頼やめて」で止める）、1 以上なら秒で止める。公式の autostart/run-all.sh は `keep task` で `$T/config/task-runner.json` の task-runner も立てる。",
+  "enabled": false,
+  "queue_dir": "/Users/example/desk-companion/task-queue",
+  "inbox_dir": "/Users/example/desk-companion/inbox",
+  "work_dir": "/Users/example/desk-companion/task-work",
+  "log_file": "/Users/example/desk-companion/logs/task-runner.log",
+  "report_dir": null,
+  "notes_dir": null,
+  "claude_bin": "/Users/example/.local/bin/claude",
+  "agy_bin": "/Users/example/.local/bin/agy",
+  "timeout_s": 0,
+  "max_per_hour": 3,
+  "poll_s": 3,
+  "kill_grace_s": 5
+}

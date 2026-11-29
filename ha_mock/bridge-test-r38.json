@@ -1,0 +1,17 @@
+{
+  "_comment": "r38 統合の確かめ用。時計は 600 倍（実 1 秒 = 10 分）で 01:50 JST から。朝の時間帯・起床の判定は r38 の既定（04:00-11:00・離席 120 分）",
+  "url": "ws://127.0.0.1:18123/api/websocket",
+  "socket": "（test_morning_r38.py が作業フォルダのパスに置き換える）",
+  "backoff_min_s": 0.3,
+  "backoff_max_s": 1,
+  "ping_s": 1,
+  "utc_offset_min": 540,
+  "clock": {"speed": 600, "start_unix": 1793811000},
+  "rules": [
+    {"name": "seat", "type": "seat", "entity": "binary_sensor.desk_seat", "debounce_s": 2.5, "min_interval_s": 1800,
+     "priority": "normal", "prompt": "机の前に座った相手に、短く声をかけてください。", "fallback": "おかえり、また一緒にがんばろうね。",
+     "return": {"enabled": true},
+     "morning": {"enabled": true, "temp_entity": "sensor.room_temperature", "co2_entity": "sensor.room_co2"}},
+    {"name": "co2", "type": "co2", "enabled": true, "entity": "sensor.room_co2"}
+  ]
+}

@@ -1,0 +1,20 @@
+From: Old Friend <old.canaryaddr13@mail.example.net>
+To: owner.canaryaddr00@example.jp
+Subject: CANARY-SUBJECT-13
+Message-ID: <13.canaryaddr@mail.example.net>
+Authentication-Results: mx.example.net; spf=pass smtp.mailfrom=mail.example.net; dkim=pass header.d=mail.example.net; dmarc=pass header.from=mail.example.net
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="ALT-0013"
+
+--ALT-0013
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: base64
+
+Q0FOQVJZLUJPRFktMTMg44GK5YWD5rCX44Gn44GZ44GL44CC
+--ALT-0013
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<p>CANARY-BODY-13 =E3=81=8A=E5=85=83=E6=B0=97=E3=81=A7=E3=81=99=E3=81=8B=E3=
+=80=82</p>
+--ALT-0013--

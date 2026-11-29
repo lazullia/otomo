@@ -1,0 +1,18 @@
+{
+  "_comment": "r41 cal-bridge の設定の例。既定は enabled: false（オフ）。URL・トークンはここに書かない（環境変数 CAL_ICS_URL か、リポジトリの外の 0600 の url_file）",
+  "enabled": false,
+  "socket": "/tmp/desk-companion-ext.sock",
+  "source": { "ics_file": "/path/to/calendar.ics" },
+  "reload_s": 300,
+  "utc_offset_min": 540,
+  "tzids": ["Asia/Tokyo", "Japan"],
+  "pre_event": {
+    "enabled": true,
+    "lead_min": 10,
+    "grace_s": 90,
+    "include_title": false,
+    "min_gap_min": 5,
+    "priority": "normal"
+  },
+  "in_meeting": { "enabled": false, "entity": "calendar.busy" }
+}

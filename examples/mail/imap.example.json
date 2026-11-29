@@ -1,0 +1,25 @@
+{
+  "_comment": "r43 IMAP の取り口の例（既定オフ。架空のホスト）。パスワードはここに書かず、リポジトリの外の 0600 のファイルに 1 行で置く。読み取りだけ（EXAMINE・UID SEARCH・UID FETCH の BODY.PEEK）。実サーバーでは未確認",
+  "enabled": false,
+  "socket": "/tmp/desk-companion-ext.sock",
+  "source": {
+    "type": "imap",
+    "url_host": "imap.example.invalid",
+    "port": 993,
+    "mailbox": "INBOX",
+    "username": "owner@example.invalid",
+    "password_file": "/path/outside/the/repo/mail-imap.pass",
+    "poll_interval_secs": 120,
+    "fetch_max_bytes": 262144,
+    "max_per_poll": 20,
+    "transport": "python",
+    "connect_timeout": 15,
+    "max_time": 60,
+    "tls_verify": true,
+    "auth_fail_limit": 5,
+    "state_file": "/path/outside/the/repo/mail-imap.state"
+  },
+  "notify": {
+    "senders": [{ "match": "friend@example.com", "alias": "たろう" }]
+  }
+}

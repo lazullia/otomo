@@ -1,0 +1,17 @@
+From: Notice <notice.canaryaddr16@notice.example>
+To: owner.canaryaddr00@example.jp
+Subject: CANARY-SUBJECT-16
+Message-ID: <16.canaryaddr@notice.example>
+Authentication-Results: mx.example.net; spf=none; dkim=none; dmarc=none
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="ALT-0001"
+
+--ALT-0001
+Content-Type: text/plain; charset=utf-8
+
+CANARY-BODY-16 緊急 至急
+--ALT-0001
+Content-Type: text/html; charset=utf-8
+
+<a href="http://xn--exmple-cua.test/canary-url-16">確認</a> <a href="https://s.short-link.example/canary-url-16b">こちら</a>
+--ALT-0001--

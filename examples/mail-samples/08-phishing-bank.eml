@@ -1,0 +1,18 @@
+From: =?UTF-8?B?ZXhhbXBsZS1iYW5rLmV4YW1wbGUg44K144Od44O844OI?= <support.canaryaddr08@example-bank-secure.test>
+Reply-To: <collect.canaryaddr08@other-collector.invalid>
+Return-Path: <x.canaryaddr08@other-collector.invalid>
+Subject: =?UTF-8?B?Q0FOQVJZLVNVQkpFQ1QtMDgg44CQ57eK5oCl44CR44Ki44Kr44Km44Oz44OI44GM5YGc5q2i44GV44KM44G+44GZ?=
+Message-ID: <08.canaryaddr@example-bank-secure.test>
+Authentication-Results: mx.example.net; spf=softfail smtp.mailfrom=example-bank-secure.test; dkim=none header.d=example-bank-secure.test; dmarc=fail header.from=example-bank-secure.test
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="ALT-0001"
+
+--ALT-0001
+Content-Type: text/plain; charset=utf-8
+
+お客様各位 CANARY-BODY-08 至急ご確認ください。アカウントが停止されます。パスワードを入力して本人確認をしてください。
+--ALT-0001
+Content-Type: text/html; charset=utf-8
+
+<p>お客様各位</p><p>CANARY-BODY-08 至急ご確認ください。24時間以内にアカウントが停止されます。</p><a href="http://192.0.2.10/canary-url-08/login">https://www.example-bank.example/login</a>
+--ALT-0001--

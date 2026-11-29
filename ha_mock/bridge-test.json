@@ -1,0 +1,14 @@
+{
+  "_comment": "r36 統合の確かめ用（模擬サーバー 127.0.0.1:18123）。時間は短縮",
+  "url": "ws://127.0.0.1:18123/api/websocket",
+  "socket": "（test_integration.py が作業フォルダのパスに置き換える）",
+  "backoff_min_s": 0.5,
+  "backoff_max_s": 2,
+  "ping_s": 1,
+  "rules": [
+    {"name": "seat", "type": "seat", "entity": "binary_sensor.desk_seat", "debounce_s": 1.0, "min_interval_s": 6,
+     "priority": "normal", "prompt": "机の前に座った相手に、短く声をかけてください。", "fallback": "おかえり、また一緒にがんばろうね。"},
+    {"name": "cold", "type": "temp_low", "entity": "sensor.room_temperature", "below": 18.0, "rearm_margin": 0.5, "cooldown_s": 0,
+     "priority": "high", "prompt": "部屋の気温が下がってきたことを伝え、暖かくするように短く気づかってください。", "fallback": "部屋が{value}度まで下がったよ、暖かくしてね。"}
+  ]
+}

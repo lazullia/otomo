@@ -1,0 +1,35 @@
+[workspace]
+resolver = "2"
+members = [
+    "desk_companion_proto",
+    "desk_companion_core",
+    "desk_companion_haas",
+    "desk_companion_l2d",
+    "desk_companion_app",
+    "desk_companion_bridge",
+    "desk_companion_ha",
+    "desk_companion_cal",
+    "desk_companion_mail",
+    "desk_companion_ticker",
+    "desk_companion_task",
+    "desk_companion_shiori",
+    "desk_companion_apps",
+]
+# Live2D extension crates (`desk_companion_core`, `desk_companion_l2d`) are optional and excluded from default builds.
+# Build with `--features live2d` on `desk_companion_app` (or `--workspace`) to enable Live2D support.
+default-members = [
+    "desk_companion_proto",
+    "desk_companion_haas",
+    "desk_companion_app",
+    "desk_companion_bridge",
+    "desk_companion_ha",
+    "desk_companion_cal",
+    "desk_companion_mail",
+    "desk_companion_ticker",
+    "desk_companion_task",
+    "desk_companion_shiori",
+    "desk_companion_apps",
+]
+
+[profile.release]
+debug = false

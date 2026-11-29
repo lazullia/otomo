@@ -1,0 +1,9 @@
+target/
+# r106: Python の生成物（#60 で voice_irodori/__pycache__ が誤って入っていた）
+__pycache__/
+*.pyc
+
+# r166: MeCab / unidic の構築物とソース展開（辞書とライブラリはリポジトリに入れない）
+vendor/mecab-prefix/
+vendor/unidic-lite/
+vendor/src/

@@ -1,0 +1,60 @@
+# companion の設定ファイルの例（r138。companion live --config companion.toml で読む。付けなければ何も読まない）
+#
+# 書き方（くわしくは docs/config-file.md）:
+# - 1 行に 1 つ、key = value。key は引数の名前から頭の -- を外したもの（--barge-in → barge-in）。
+# - 値を取らない引数は true / false（false は書かないのと同じ = 既定のまま）。値は数か "文字列"（' ' でもよい）。
+#   --haas は 2 つ、--ref・--mic-wav はいくつかを [ "…", "…" ] の並びで。
+# - 表（[…]）・複数行の文字列は使えない。# から後ろは注釈。
+# - 起動の引数でも書いたものは、引数の方を使う（このファイルの分は使わない）。
+# - 知らない名前は記録に 1 行知らせて飛ばす（止まらない）。書き方の誤り・型の違いは 1 行出して止まる。
+# - パスはそのまま使う（~ や $T は広げない）。秘密（合言葉・トークン・パスワード）そのものは書かない。
+#   合言葉は --web-view-token のように「ファイルのパス」か off だけを書く。
+
+# 話し終えの下見・つなぎ・割り込み
+early-end = true
+early-reply = true
+filler = true
+barge-in = true
+barge-backchannel = true
+
+# 聞いている間のあいづち（既定オン。止めるときは no-backchannel = true）
+backchannel-level = "low"
+
+# 返事
+llm-examples = "marked"
+llm-history = 40
+llm-slot = 0
+llm-ext-slot = 1
+llm-keep-warm = 240
+
+# 呼びかけ
+haas-keywords = "ルナ"
+wake-tail = true
+hold-fragments = true
+
+# 外のイベント
+ext-events = "/tmp/desk-companion-ext.sock"
+ext-quiet = "22:00-07:00"
+ext-night-mail-hold = true
+
+# 長い話しかけ・窓
+listen-long-ms = 45000
+upper = 0.4
+window-resizable = true
+
+# ブラウザに映す（合言葉は書かない。ファイルのパスか off）
+web-view = "127.0.0.1:8765"
+web-view-token = "off"
+
+# 記録（会話文は書かない。書くときは log-text = true）
+log-text = false
+
+# 音楽（既定オフ。「〜かけて」で YouTube Music の検索を開く。付けるときは music = true）
+# music = true
+
+# r166: 夜間の話題の区切り（既定オフ。付けるときは重みと辞書のパスも）
+# shiori-night = true
+# shiori-model = "/path/to/shiori-bert-jp"
+# shiori-unidic = "/path/to/unidic-lite"
+# shiori-window = "01:00-06:00"
+# shiori-margin-min = 30

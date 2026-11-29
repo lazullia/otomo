@@ -1,0 +1,17 @@
+[package]
+name = "desk_companion_ha"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.85"
+publish = false
+description = "desk-companion r36: ha-bridge (Home Assistant WebSocket -> one-line JSON events on the companion's --ext-events Unix socket)"
+
+[[bin]]
+name = "ha-bridge"
+path = "src/bin/ha-bridge.rs"
+
+[dependencies]
+# 本体（desk_companion_app）がすでに使っている版と同じ。新しい crate は増やさない（Cargo.lock は変わらない）
+serde_json = "1.0.154"
+desk_companion_bridge = { path = "../desk_companion_bridge" }

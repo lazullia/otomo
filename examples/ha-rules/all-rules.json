@@ -1,0 +1,83 @@
+{
+  "_comment": "全ルール有効。値は仮。トークンは書かない。HA_TOKEN か、リポジトリの外の token_file。",
+  "url": "ws://127.0.0.1:8123/api/websocket",
+  "socket": "/tmp/desk-companion-ext.sock",
+  "backoff_min_s": 1,
+  "backoff_max_s": 60,
+  "ping_s": 30,
+  "rules": [
+    {
+      "name": "seat",
+      "type": "seat",
+      "enabled": true,
+      "entity": "binary_sensor.desk_seat",
+      "debounce_s": 2.5,
+      "min_interval_s": 1800,
+      "priority": "normal",
+      "prompt": "机の前に座った相手に、短く声をかけてください。",
+      "fallback": "おかえり、また一緒にがんばろうね。",
+      "return": { "enabled": true, "after_s": 600 },
+      "morning": {
+        "enabled": true,
+        "window": "04:00-11:00",
+        "min_away_s": 7200,
+        "unknown_away_ok": true,
+        "temp_entity": "sensor.room_temperature",
+        "co2_entity": "sensor.room_co2"
+      },
+      "sitting_long": {
+        "enabled": true,
+        "after_s": 5400,
+        "repeat_s": 5400,
+        "away_debounce_s": 120
+      }
+    },
+    {
+      "name": "cold",
+      "type": "temp_low",
+      "enabled": true,
+      "entity": "sensor.room_temperature",
+      "below": 18.0,
+      "rearm_margin": 1.0,
+      "cooldown_s": 1800,
+      "priority": "high",
+      "prompt": "部屋の気温が下がってきたことを伝え、暖かくするように短く気づかってください。",
+      "fallback": "部屋が{value}度まで下がったよ、暖かくしてね。"
+    },
+    {
+      "name": "co2",
+      "type": "co2",
+      "enabled": true,
+      "entity": "sensor.room_co2",
+      "above": 1000,
+      "rearm_margin": 100,
+      "cooldown_s": 1800
+    },
+    {
+      "name": "dry",
+      "type": "humidity_low",
+      "enabled": true,
+      "entity": "sensor.room_humidity",
+      "below": 30,
+      "rearm_margin": 5,
+      "cooldown_s": 3600
+    },
+    {
+      "name": "pressure",
+      "type": "pressure_change",
+      "enabled": true,
+      "entity": "sensor.room_pressure",
+      "window_s": 10800,
+      "delta": 4,
+      "cooldown_s": 10800
+    },
+    {
+      "name": "light",
+      "type": "dark",
+      "enabled": true,
+      "entity": "light.desk_room",
+      "_comment": "照度にするときは lux_below を足す（仮 30）"
+    }
+  ],
+  "utc_offset_min": 540
+}

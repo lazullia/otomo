@@ -1,0 +1,26 @@
+{
+  "_comment": "座席とおかえりだけ。ほかのルールは入れない。トークンは書かない。HA_TOKEN か token_file。",
+  "url": "ws://127.0.0.1:8123/api/websocket",
+  "socket": "/tmp/desk-companion-ext.sock",
+  "rules": [
+    {
+      "name": "seat",
+      "type": "seat",
+      "enabled": true,
+      "entity": "binary_sensor.desk_seat",
+      "debounce_s": 2.5,
+      "min_interval_s": 1800,
+      "priority": "normal",
+      "prompt": "机の前に座った相手に、短く声をかけてください。",
+      "fallback": "おかえり、また一緒にがんばろうね。",
+      "return": {
+        "enabled": true,
+        "after_s": 600,
+        "priority": "normal",
+        "prompt": "しばらく席を外していた相手が戻ってきました。短くおかえりと声をかけてください。",
+        "fallback": "おかえり、戻ってきたね。"
+      }
+    }
+  ],
+  "utc_offset_min": 540
+}
