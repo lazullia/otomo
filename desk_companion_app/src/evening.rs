@@ -119,6 +119,7 @@ pub struct EveningRecap {
     pending: Option<ReadyRecap>,
     /// 声で替えた時刻（その日 `YYYY-MM-DD` か `default`・分。`schedule` の置き場から渡す）
     overrides: Vec<(String, u32)>,
+    life_note: Option<String>,
 }
 
 impl EveningRecap {
@@ -143,12 +144,22 @@ impl EveningRecap {
             job: None,
             pending: None,
             overrides: Vec::new(),
+            life_note: None,
         }
     }
 
     /// 声で替えた時刻を渡す（その日か `default`・分）
     pub fn set_overrides(&mut self, v: Vec<(String, u32)>) {
         self.overrides = v;
+    }
+
+    /// 今日の暮らしメモ（ルナの休憩・うたた寝など）を控える。
+    pub fn set_life_note(&mut self, note: Option<String>) {
+        self.life_note = note;
+    }
+
+    pub fn life_note(&self) -> Option<&str> {
+        self.life_note.as_deref()
     }
 
     /// `t` の日に話す時刻（分。声で替えた日はその時刻）
@@ -282,11 +293,23 @@ impl EveningRecap {
         turns: &[(String, String)],
         counts: EveningCounts,
     ) {
+        self.start_job_with_life(summarizer, agenda, turns, counts, None);
+    }
+
+    /// 暮らしメモ（こむぎやルナの 1 日の様子）を添えて LLM バックグラウンド生成を開始する。
+    pub fn start_job_with_life(
+        &mut self,
+        summarizer: Summarizer,
+        agenda: &[String],
+        turns: &[(String, String)],
+        counts: EveningCounts,
+        life_note: Option<&str>,
+    ) {
         if self.job.is_some() || self.pending.is_some() {
             return;
         }
         let fallback = fallback_script(agenda.len(), turns.len(), counts);
-        let input = build_prompt_input(agenda, turns, counts);
+        let input = build_prompt_input_with_life(agenda, turns, counts, life_note);
         if input.is_empty() || (agenda.is_empty() && turns.is_empty() && !counts.has_any()) {
             self.pending = Some(ReadyRecap {
                 text: fallback,
@@ -472,6 +495,15 @@ pub fn build_prompt_input(
     turns: &[(String, String)],
     counts: EveningCounts,
 ) -> String {
+    build_prompt_input_with_life(agenda, turns, counts, None)
+}
+
+pub fn build_prompt_input_with_life(
+    agenda: &[String],
+    turns: &[(String, String)],
+    counts: EveningCounts,
+    life_note: Option<&str>,
+) -> String {
     let mut sections = Vec::new();
 
     if !agenda.is_empty() {
@@ -500,6 +532,13 @@ pub fn build_prompt_input(
     }
     if !count_parts.is_empty() {
         sections.push(format!("今日の件数: {}", count_parts.join("、")));
+    }
+
+    if let Some(note) = life_note {
+        let cleaned = cap_chars(&sanitize(note), 160);
+        if !cleaned.is_empty() {
+            sections.push(format!("今日の部屋の様子: {cleaned}"));
+        }
     }
 
     let head = sections.join("\n");
@@ -866,5 +905,16 @@ mod tests {
         assert!(!e.is_generating());
         // 中断時は last_day を立てないので同日の再試行ができる
         assert_eq!(e.check_due(jst_at(0, 21, 36), None), DueVerdict::Due);
+    }
+
+    #[test]
+    fn prompt_input_includes_life_note_when_present() {
+        let s = build_prompt_input_with_life(
+            &[],
+            &[],
+            EveningCounts::default(),
+            Some("こむぎは2回遊んだ、別の部屋へよくお出かけしていた"),
+        );
+        assert!(s.contains("今日の部屋の様子: こむぎは2回遊んだ"), "{s}");
     }
 }

@@ -160,10 +160,20 @@ pub(super) fn open_out(out: &mut OutSlot, rate: u32, log: &mut Logger) -> Option
             return None;
         }
     };
-    let r = o.start_stream(rate);
+    let mut r = o.start_stream(rate);
     // r136: `--out-buffer-frames` の大きさで作れず既定に戻したら 1 度だけ書く（ほかの所で開いたときの分もここで書く）
     if let Some(n) = o.take_note() {
         log.line(n);
+    }
+    // 2026-12-07: 開けなければ機器を探し直して 1 度だけ試す（USB のスピーカーがつながり直したとき）
+    if let Err(e) = &r {
+        let e = e.clone();
+        if out.forget(&e, log) {
+            r = match out.get(log) {
+                Ok(o) => o.start_stream(rate),
+                Err(e) => Err(e),
+            };
+        }
     }
     match r {
         Ok(p) => Some(p),
@@ -221,7 +231,10 @@ impl OutSlot {
         buf: &desk_companion_proto::audio::AudioBuffer,
         log: &mut Logger,
     ) -> Result<crate::audio_out::Playback, String> {
-        self.get(log)?.start(buf)
+        match self.get(log)?.start(buf) {
+            Err(e) if self.forget(&e, log) => self.get(log)?.start(buf),
+            r => r,
+        }
     }
 
     pub(super) fn start_stream(
@@ -229,7 +242,20 @@ impl OutSlot {
         rate: u32,
         log: &mut Logger,
     ) -> Result<StreamPlayback, String> {
-        self.get(log)?.start_stream(rate)
+        match self.get(log)?.start_stream(rate) {
+            Err(e) if self.forget(&e, log) => self.get(log)?.start_stream(rate),
+            r => r,
+        }
+    }
+
+    /// 開けなかったら、覚えていた機器を手放す（次は既定の出力をもう一度探す）。手放したら true。
+    fn forget(&mut self, e: &str, log: &mut Logger) -> bool {
+        if self.null || self.inner.is_none() {
+            return false;
+        }
+        self.inner = None;
+        log.line(format!("音の出口を開けない（{e}）。機器を探し直す"));
+        true
     }
 }
 

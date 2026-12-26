@@ -519,12 +519,44 @@ impl Memory {
     pub fn set_notes(&mut self, dir: &Path, notes: &mut Vec<String>) {
         let n = notes::Notes::open(dir);
         notes.push(format!(
-            "記憶（--memory-notes）: 「調べてもらった」「Claude」などと聞いたら、{} の調べものメモを {} 字まで入れる（今 {} 件）",
+            "記憶（--memory-notes）: 「調べてもらった」「Claude」などと聞いたら、{} の調べものメモを {} 字まで入れる（今 {} 件）。声の「それメモしといて」で保存もできる",
             dir.display(),
             notes::NOTES_CHARS,
             n.len()
         ));
         self.notes = Some(n);
+    }
+
+    pub fn has_notes(&self) -> bool {
+        self.notes.is_some()
+    }
+
+    /// 声の「それメモしといて」で、調べもの結果や直前の会話を `--memory-notes` フォルダへ保存する。
+    /// `--memory-notes` 未設定または記憶が無効なら None。
+    pub fn save_voice_note(
+        &mut self,
+        title_hint: &str,
+        who: &str,
+        request: &str,
+        answer: &str,
+        notes: &mut Vec<String>,
+    ) -> Option<Result<String, String>> {
+        if !self.enabled {
+            return None;
+        }
+        let n = self.notes.as_mut()?;
+        let now = unix_now();
+        let sec = (now + self.offset_s).rem_euclid(86_400);
+        let hhmm = format!("{:02}:{:02}", sec / 3600, (sec % 3600) / 60);
+        let res = n.save_note(&self.today, &hhmm, title_hint, who, request, answer);
+        match &res {
+            Ok(title) => notes.push(format!(
+                "記憶（メモ保存）: 「{title}」を保存した（今 {} 件）",
+                n.len()
+            )),
+            Err(e) => notes.push(format!("記憶（メモ保存）: 保存できなかった（{e}）")),
+        }
+        Some(res)
     }
 
     /// r59: 声の「今のは忘れて」を受け付ける（`--memory-forget-voice`）

@@ -4,14 +4,16 @@
 //!   パスワードやリフレッシュトークンは持たない。書けるのは、オーナーがそのサービスアカウントに共有したカレンダーだけ
 //! - 秘密（鍵・JWT・トークン）は引数に載せない（ほかの処理から見える）。鍵は openssl の標準入力、ほかは curl の設定（`-K -`）で渡す
 //! - エラーと記録には HTTP の番号だけを出す（応答の本文・トークンは出さない）
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
+use std::time::Duration;
 
 pub const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 pub const API_BASE: &str = "https://www.googleapis.com/calendar/v3";
 /// 予定だけを読み書きできる範囲（カレンダーそのものの設定や共有は変えられない）
 pub const SCOPE: &str = "https://www.googleapis.com/auth/calendar.events";
+/// `openssl` 署名の待ち時間の上限（`curl` の `--max-time 20` に合わせる）
+pub const OPENSSL_TIMEOUT_S: u64 = 20;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Key {
@@ -95,6 +97,25 @@ pub struct Curl {
     pub tmp_dir: PathBuf,
 }
 
+impl Curl {
+    fn sign_with_timeout(&self, key_pem: &str, input: &[u8], timeout: Duration) -> Result<Vec<u8>, String> {
+        crate::make_private_dir(&self.tmp_dir).map_err(|e| format!("一時の場所を作れない（{}）", e.kind()))?;
+        let f = crate::write_private_atomic(&self.tmp_dir, "jwt-input", input)
+            .map_err(|e| format!("署名の下書きを置けない（{}）", e.kind()))?;
+        let r = (|| {
+            let mut cmd = Command::new(&self.openssl);
+            cmd.args(["dgst", "-sha256", "-sign", "/dev/stdin"]).arg(&f);
+            let out = crate::run_with_stdin(cmd, key_pem.as_bytes(), "openssl", Some(timeout))?;
+            if !out.status.success() || out.stdout.is_empty() {
+                return Err("署名できない（鍵の形を確かめる）".to_string());
+            }
+            Ok(out.stdout)
+        })();
+        let _ = std::fs::remove_file(&f);
+        r
+    }
+}
+
 impl Http for Curl {
     fn call(
         &mut self,
@@ -121,21 +142,9 @@ impl Http for Curl {
             cfg.push_str(&format!("header = \"Content-Type: {ct}\"\n"));
             cfg.push_str(&format!("data-binary = \"{}\"\n", quote(b)?));
         }
-        let mut ch = Command::new(&self.curl)
-            .args(["-sS", "--max-time", "20", "--proto", "=https", "-K", "-"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("curl を起動できない（{}）", e.kind()))?;
-        ch.stdin
-            .take()
-            .ok_or("curl に渡せない")?
-            .write_all(cfg.as_bytes())
-            .map_err(|_| "curl に渡せない".to_string())?;
-        let out = ch
-            .wait_with_output()
-            .map_err(|e| format!("curl を待てない（{}）", e.kind()))?;
+        let mut cmd = Command::new(&self.curl);
+        cmd.args(["-sS", "--max-time", "20", "--proto", "=https", "-K", "-"]);
+        let out = crate::run_with_stdin(cmd, cfg.as_bytes(), "curl", None)?;
         if !out.status.success() {
             return Err(format!(
                 "つながらない（curl の終了 {}）",
@@ -149,33 +158,7 @@ impl Http for Curl {
     }
 
     fn sign(&mut self, key_pem: &str, input: &[u8]) -> Result<Vec<u8>, String> {
-        crate::make_private_dir(&self.tmp_dir).map_err(|e| format!("一時の場所を作れない（{}）", e.kind()))?;
-        let f = crate::write_private_atomic(&self.tmp_dir, "jwt-input", input)
-            .map_err(|e| format!("署名の下書きを置けない（{}）", e.kind()))?;
-        let r = (|| {
-            let mut ch = Command::new(&self.openssl)
-                .args(["dgst", "-sha256", "-sign", "/dev/stdin"])
-                .arg(&f)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|e| format!("openssl を起動できない（{}）", e.kind()))?;
-            ch.stdin
-                .take()
-                .ok_or("openssl に渡せない")?
-                .write_all(key_pem.as_bytes())
-                .map_err(|_| "openssl に渡せない".to_string())?;
-            let out = ch
-                .wait_with_output()
-                .map_err(|e| format!("openssl を待てない（{}）", e.kind()))?;
-            if !out.status.success() || out.stdout.is_empty() {
-                return Err("署名できない（鍵の形を確かめる）".to_string());
-            }
-            Ok(out.stdout)
-        })();
-        let _ = std::fs::remove_file(&f);
-        r
+        self.sign_with_timeout(key_pem, input, Duration::from_secs(OPENSSL_TIMEOUT_S))
     }
 }
 
@@ -284,6 +267,7 @@ impl<H: Http> Client<H> {
 mod tests {
     use super::*;
     use std::collections::VecDeque;
+    use std::process::Stdio;
 
     #[derive(Default)]
     struct Fake {
@@ -460,6 +444,110 @@ mod tests {
         assert_eq!(read_key(&f).unwrap().client_email, "bot@x");
         std::fs::write(&f, r#"{"type":"authorized_user","client_email":"a","private_key":"PRIVATE KEY"}"#).unwrap();
         assert!(read_key(&f).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    fn write_script(p: &Path, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p.to_path_buf()
+    }
+
+    #[test]
+    fn curl_and_openssl_reap_child_on_stdin_write_failure_and_missing_cmd() {
+        let d = tmp("reap");
+        let big = "a".repeat(262_144);
+
+        // 存在しないコマンド（curl / openssl）
+        let mut h_missing = Curl {
+            curl: d.join("no-such-curl"),
+            openssl: d.join("no-such-openssl"),
+            tmp_dir: d.join("tmp"),
+        };
+        let e = h_missing.call("GET", "https://x.invalid/e", None, None, false).unwrap_err();
+        assert!(e.contains("curl を起動できない"), "{e}");
+        let e = h_missing.sign("key", b"in").unwrap_err();
+        assert!(e.contains("openssl を起動できない"), "{e}");
+        assert!(!d.join("tmp/jwt-input").exists(), "失敗しても下書きは消す");
+
+        // curl: 標準入力を閉じて生き残る子 / すぐ終わる子
+        let pid_curl_sleep = d.join("pid-curl-sleep");
+        let curl_sleep = write_script(
+            &d.join("curl-sleep"),
+            &format!("echo $$ > {}\nexec <&-\nexec sleep 30", pid_curl_sleep.display()),
+        );
+        let mut h = Curl {
+            curl: curl_sleep,
+            openssl: d.join("no-such-openssl"),
+            tmp_dir: d.join("tmp"),
+        };
+        let t0 = std::time::Instant::now();
+        let e = h.call("POST", "https://x.invalid/e", None, Some(&big), false).unwrap_err();
+        assert!(e.contains("curl に渡せない"), "{e}");
+        assert!(t0.elapsed() < Duration::from_secs(5));
+        let pid: i32 = std::fs::read_to_string(&pid_curl_sleep).unwrap().trim().parse().unwrap();
+        assert!(!crate::alive(pid), "curl の子 {pid} が残っている");
+
+        let pid_curl_exit = d.join("pid-curl-exit");
+        h.curl = write_script(
+            &d.join("curl-exit"),
+            &format!("echo $$ > {}\nexit 1", pid_curl_exit.display()),
+        );
+        let e = h.call("POST", "https://x.invalid/e", None, Some(&big), false).unwrap_err();
+        assert!(e.contains("curl に渡せない"), "{e}");
+        let pid: i32 = std::fs::read_to_string(&pid_curl_exit).unwrap().trim().parse().unwrap();
+        assert!(!crate::alive(pid), "curl のゾンビ {pid} が残っている");
+
+        // openssl: 標準入力を閉じて生き残る子 / すぐ終わる子
+        let pid_ssl_sleep = d.join("pid-ssl-sleep");
+        h.openssl = write_script(
+            &d.join("ssl-sleep"),
+            &format!("echo $$ > {}\nexec <&-\nexec sleep 30", pid_ssl_sleep.display()),
+        );
+        let t0 = std::time::Instant::now();
+        let e = h.sign(&big, b"payload").unwrap_err();
+        assert!(e.contains("openssl に渡せない"), "{e}");
+        assert!(t0.elapsed() < Duration::from_secs(5));
+        let pid: i32 = std::fs::read_to_string(&pid_ssl_sleep).unwrap().trim().parse().unwrap();
+        assert!(!crate::alive(pid), "openssl の子 {pid} が残っている");
+        assert!(!d.join("tmp/jwt-input").exists(), "失敗しても下書きは消す");
+
+        let pid_ssl_exit = d.join("pid-ssl-exit");
+        h.openssl = write_script(
+            &d.join("ssl-exit"),
+            &format!("echo $$ > {}\nexit 1", pid_ssl_exit.display()),
+        );
+        let e = h.sign(&big, b"payload").unwrap_err();
+        assert!(e.contains("openssl に渡せない"), "{e}");
+        let pid: i32 = std::fs::read_to_string(&pid_ssl_exit).unwrap().trim().parse().unwrap();
+        assert!(!crate::alive(pid), "openssl のゾンビ {pid} が残っている");
+
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn openssl_timeout_kills_and_reaps_child() {
+        let d = tmp("timeout");
+        let pid_file = d.join("pid");
+        let slow_ssl = write_script(
+            &d.join("slow-openssl"),
+            &format!("echo $$ > {}\nexec sleep 30", pid_file.display()),
+        );
+        let h = Curl {
+            curl: "/usr/bin/curl".into(),
+            openssl: slow_ssl,
+            tmp_dir: d.join("tmp"),
+        };
+        let t0 = std::time::Instant::now();
+        let e = h
+            .sign_with_timeout("dummy-key", b"payload", Duration::from_millis(250))
+            .unwrap_err();
+        assert!(e.contains("時間内"), "{e}");
+        assert!(t0.elapsed() < Duration::from_secs(5), "時間切れで打ち切られていない");
+        let pid: i32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+        assert!(!crate::alive(pid), "時間切れの openssl（{pid}）が残っている");
+        assert!(!d.join("tmp/jwt-input").exists(), "時間切れでも下書きは消す");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

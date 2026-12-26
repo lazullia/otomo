@@ -22,6 +22,7 @@ pub mod guard;
 pub mod guard_time;
 pub mod hold;
 pub mod job;
+pub mod kb;
 pub mod notify;
 pub mod probe;
 pub mod redact;
@@ -113,6 +114,112 @@ pub fn write_private_atomic(dir: &Path, name: &str, body: &[u8]) -> std::io::Res
     r.map(|_| dst)
 }
 
+struct ChildGuard(Option<std::process::Child>);
+
+impl ChildGuard {
+    fn as_mut(&mut self) -> &mut std::process::Child {
+        self.0.as_mut().expect("child already finished")
+    }
+    fn finished(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if let Some(mut ch) = self.0.take() {
+            let _ = ch.kill();
+            let _ = ch.wait();
+        }
+    }
+}
+
+/// 子プロセスへ標準入力を渡し、標準出力と終了状態を得る。
+/// `timeout` を付けたときは上限を超えたら kill して誤りを返す。
+/// 途中のどの失敗でも子を kill してから wait し、ゾンビや取り残しを残さない。
+pub(crate) fn run_with_stdin(
+    mut cmd: std::process::Command,
+    input: &[u8],
+    label: &str,
+    timeout: Option<Duration>,
+) -> Result<std::process::Output, String> {
+    use std::io::Read;
+    use std::process::{Output, Stdio};
+    use std::time::Instant;
+
+    let child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("{label} を起動できない（{}）", e.kind()))?;
+    let mut ch = ChildGuard(Some(child));
+    let started = Instant::now();
+    {
+        let mut stdin = ch
+            .as_mut()
+            .stdin
+            .take()
+            .ok_or_else(|| format!("{label} に渡せない"))?;
+        stdin
+            .write_all(input)
+            .map_err(|_| format!("{label} に渡せない"))?;
+    }
+
+    let Some(limit) = timeout else {
+        let mut stdout = Vec::new();
+        if let Some(mut out) = ch.as_mut().stdout.take() {
+            out.read_to_end(&mut stdout)
+                .map_err(|e| format!("{label} を待てない（{}）", e.kind()))?;
+        }
+        let status = ch
+            .as_mut()
+            .wait()
+            .map_err(|e| format!("{label} を待てない（{}）", e.kind()))?;
+        ch.finished();
+        return Ok(Output {
+            status,
+            stdout,
+            stderr: Vec::new(),
+        });
+    };
+
+    let reader = ch.as_mut().stdout.take().map(|mut out| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            out.read_to_end(&mut buf).map(|_| buf)
+        })
+    });
+    let status = loop {
+        match ch.as_mut().try_wait() {
+            Ok(Some(st)) => {
+                ch.finished();
+                break st;
+            }
+            Ok(None) => {
+                if started.elapsed() >= limit {
+                    return Err(format!("{label} が時間内に終わらない"));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => return Err(format!("{label} を待てない（{}）", e.kind())),
+        }
+    };
+    let stdout = match reader {
+        Some(h) => match h.join() {
+            Ok(Ok(buf)) => buf,
+            Ok(Err(e)) => return Err(format!("{label} を待てない（{}）", e.kind())),
+            Err(_) => return Err(format!("{label} を待てない")),
+        },
+        None => Vec::new(),
+    };
+    Ok(Output {
+        status,
+        stdout,
+        stderr: Vec::new(),
+    })
+}
+
 /// 記録（中身は書かない。決めた鍵=値だけ）
 pub struct Log {
     file: Option<std::fs::File>,
@@ -147,7 +254,7 @@ pub struct Lock {
     path: PathBuf,
 }
 
-fn alive(pid: i32) -> bool {
+pub(crate) fn alive(pid: i32) -> bool {
     // SAFETY: シグナル 0 は送らずに確かめるだけ
     pid > 0
         && (unsafe { libc::kill(pid, 0) } == 0

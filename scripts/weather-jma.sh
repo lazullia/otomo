@@ -65,40 +65,93 @@ try:
     d = json.load(sys.stdin)[0]
 except Exception:
     sys.exit(0)
-def md(t):  # 2026-11-08T17:00:00+09:00 → (月, 日, 時)
-    return int(t[5:7]), int(t[8:10]), int(t[11:13])
+import time
+def ymdh(t):  # 2026-11-08T17:00:00+09:00 → (年, 月, 日, 時)
+    return int(t[0:4]), int(t[5:7]), int(t[8:10]), int(t[11:13])
+# 今の地域の時刻（試しに動かすときは DC_WEATHER_NOW に UNIX 秒）
+import os
+now = time.localtime(int(os.environ.get("DC_WEATHER_NOW") or time.time()))
+today = time.mktime((now.tm_year, now.tm_mon, now.tm_mday, 12, 0, 0, 0, 0, -1))
+def day_off(y, m, d):  # 今日から何日先か
+    return round((time.mktime((y, m, d, 12, 0, 0, 0, 0, -1)) - today) / 86400)
+NAMES = {0: "今日", 1: "明日", 2: "明後日"}
+WD = "月火水木金土日"
+def label(y, m, d):
+    wd = WD[time.localtime(time.mktime((y, m, d, 12, 0, 0, 0, 0, -1))).tm_wday]
+    off = day_off(y, m, d)
+    return f"{NAMES[off]}（{d}日・{wd}）" if off in NAMES else f"{m}月{d}日（{wd}）"
+def readable(s):
+    # 気象庁の「雨　昼前　から　くもり」は「雨、昼前からくもり」（昼前に雨が止んでくもる）。
+    # 単語のあいだの空白を詰め、区切り（所により・「〜から」「〜まで」の時刻・「後」）が分かるようにする
+    toks = s.split()
+    out = []
+    for i, t in enumerate(toks):
+        nxt = toks[i + 1] if i + 1 < len(toks) else ""
+        prev = toks[i - 1] if i > 0 else ""
+        if t == "後":
+            out.append("のち")
+            continue
+        if i > 0 and ((t == "所により" and prev not in ("から", "まで")) or (nxt in ("から", "まで") and prev not in ("所により", "後"))):
+            out.append("、")
+        out.append(t)
+    return "".join(out)
 ts = d["timeSeries"]
 def pick(areas):
     return next((a for a in areas if a["area"]["code"] == c10), areas[0])
 w = pick(ts[0]["areas"])
-m, dd, h = md(d["reportDatetime"])
+_, m, dd, h = ymdh(d["reportDatetime"])
 office_name = d["publishingOffice"]
 src = "気象庁" if office_name == "気象庁" else f"気象庁 {office_name}"
-out = [f"{src} {m}月{dd}日{h}時発表"]
-days = []
+days = {}  # 日 → {"sky", "pops", "temps"}
+def day(t):
+    y, mm, d2, _ = ymdh(t)
+    return days.setdefault((y, mm, d2), {"sky": "", "pops": [], "min": None, "max": None})
 for t, s in zip(ts[0]["timeDefines"], w.get("weathers", [])):
-    mm, d2, _ = md(t)
-    days.append(f"{mm}月{d2}日 " + " ".join(s.split()))
-out.append(w["area"]["name"] + "の天気: " + "、".join(days))
+    day(t)["sky"] = readable(s)
 if len(ts) > 1:
     p = pick(ts[1]["areas"])
-    pops = []
     for t, v in zip(ts[1]["timeDefines"], p.get("pops", [])):
-        mm, d2, hh = md(t)
-        pops.append(f"{mm}月{d2}日{hh}時から{v}%")
-    if pops:
-        out.append("降水確率（6時間ごと）: " + "、".join(pops))
+        y, mm, d2, hh = ymdh(t)
+        end = time.mktime((y, mm, d2, hh + 6, 0, 0, 0, 0, -1))
+        if v != "" and end > time.mktime(now):  # 終わった時間帯は出さない
+            day(t)["pops"].append(f"{hh}〜{hh + 6}時 {v}%")
+temp_name = ""
 if len(ts) > 2:
     areas = ts[2]["areas"]
     a = next((x for x in areas if x["area"]["name"] in point or point in x["area"]["name"]), areas[0])
-    temps = []
+    temp_name = a["area"]["name"]
     for t, v in zip(ts[2]["timeDefines"], a.get("temps", [])):
-        mm, d2, hh = md(t)
-        kind = "朝の最低" if hh == 0 else "日中の最高"
-        temps.append(f"{mm}月{d2}日の{kind} {v}度")
-    if temps:
-        out.append(a["area"]["name"] + "の気温: " + "、".join(temps))
-print("。".join(out) + "。")
+        y, mm, d2, hh = ymdh(t)
+        x = day(t)
+        if hh == 0:
+            # 発表した日の「朝の最低」は気象庁が最高と同じ値で埋めているので使わない
+            if (mm, d2) != (m, dd):
+                x["min"] = v
+        else:
+            x["max"] = v
+out = []
+for (y, mm, d2), x in sorted(days.items()):
+    if day_off(y, mm, d2) < 0:  # 過ぎた日は出さない（夜中に前の日の予報を使うとき）
+        continue
+    parts = []
+    if x["sky"]:
+        parts.append(x["sky"])
+    if x["pops"]:
+        parts.append("雨の降る確率 " + "、".join(x["pops"]))
+    t = []
+    lo, hi = x["min"], x["max"]
+    if lo is not None:
+        t.append(f"最低{lo}度")
+    if hi is not None:
+        t.append(f"最高{hi}度")
+    if t:
+        parts.append("・".join(t))
+    if parts:
+        out.append(label(y, mm, d2) + ": " + "。".join(parts) + "。")
+if not out:
+    sys.exit(0)
+where = w["area"]["name"] + (f"・気温は{temp_name}" if temp_name else "")
+print(f"{src} {m}月{dd}日{h}時発表の予報（{where}）。" + " ".join(out) + " 予報なので、今の空の様子は分からない。")
 ' "$c10" "$point"
 # 警報・注意報（1 日 3 回。時間帯 0: 5 時 10 分より前、1: 11 時 10 分より前、2: 17 時 10 分より前、3: その後）
 [ "$c20s" = "-" ] && exit 0

@@ -57,12 +57,7 @@ fn nfc(s: &str) -> String {
 }
 
 fn starts_with_any(s: &str, xs: &[&'static str]) -> Option<&'static str> {
-    for &p in xs {
-        if s.starts_with(p) {
-            return Some(p);
-        }
-    }
-    None
+    xs.iter().copied().find(|&p| s.starts_with(p))
 }
 
 /// 句点・改行のある文を、学習時の規則に近い形で切る。
@@ -280,7 +275,7 @@ mod tests {
         // 転換は標識の手前（位置ずれは許容するが、標識前で切れていること）
         let joined = p.join("|");
         assert!(
-            joined.contains("|話変わる") || joined.contains("ちょっと|話変わる") || p.iter().any(|s| s.starts_with("話変わる") || s.contains("ちょっと話変わる") == false && s.contains("話変わる")),
+            joined.contains("|話変わる") || joined.contains("ちょっと|話変わる") || p.iter().any(|s| s.starts_with("話変わる") || !s.contains("ちょっと話変わる") && s.contains("話変わる")),
             "{p:?}"
         );
     }

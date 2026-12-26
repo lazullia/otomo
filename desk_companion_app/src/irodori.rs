@@ -66,6 +66,12 @@ pub struct IrodoriOptions {
     pub warm_ping: bool,
     /// r22b: 区切りの最小の字数（これより短い区切りは次とつなげる）。r23 から既定 8（r22 までは 4。`--split-min 4` で戻す）。短い区切りは声が崩れやすい（`docs/records/history.md` §27）
     pub split_min_chars: usize,
+    /// 読点「、」でも区切るか（既定 true。`--no-split-comma` で false にすると、読点終わりの切れ端から出る末尾ゴミを抑えられる）
+    pub split_comma: bool,
+    /// 末尾の「言葉にならない言葉」対策のモード（`wave`・`asr`・`asr-always`・`off`）。None ならオフ（`--tail-clean MODE`）
+    pub tail_clean: Option<String>,
+    /// 末尾クリーンアップ後も急断・語尾欠けが残るとき、別 seed で 1 度だけ作り直して良い方を選ぶ（`--tail-retry`、既定 false）
+    pub tail_retry: bool,
     /// r25: 短い文（12 モーラ以下）の長さの上限・見積もりに足す余白（ms）。既定 0。`--short-pad ms`
     pub short_pad_ms: u32,
     /// r25: 長さの予測に掛ける倍率（既定 1.0）。`--duration-scale X`
@@ -131,6 +137,9 @@ impl Default for IrodoriOptions {
             fast_first: true,
             warm_ping: true,
             split_min_chars: 8,
+            split_comma: true,
+            tail_clean: None,
+            tail_retry: false,
             short_pad_ms: 0,
             duration_scale: 1.0,
             log_text: false,
@@ -276,6 +285,12 @@ impl Proc {
                 "IRODORI_END_BANG_ON_CUT",
                 if o.end_bang_on_cut { "1" } else { "0" },
             );
+        if let Some(m) = &o.tail_clean {
+            cmd.env("IRODORI_TAIL_CLEAN", m);
+        }
+        if o.tail_retry {
+            cmd.env("IRODORI_TAIL_RETRY", "1");
+        }
         if let Some(m) = &o.model {
             cmd.env("IRODORI_CHECKPOINT", m);
         }
@@ -1461,5 +1476,13 @@ mod end_bang_tests {
     fn end_bang_is_off_by_default() {
         assert!(!super::IrodoriOptions::default().end_bang);
         assert!(!super::IrodoriOptions::default().end_bang_on_cut);
+    }
+
+    #[test]
+    fn tail_clean_defaults_preserve_existing_behavior() {
+        let o = super::IrodoriOptions::default();
+        assert!(o.split_comma);
+        assert!(o.tail_clean.is_none());
+        assert!(!o.tail_retry);
     }
 }

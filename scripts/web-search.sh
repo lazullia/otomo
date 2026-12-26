@@ -28,8 +28,12 @@ try:
 except Exception:
     sys.exit(0)
 pages = sorted((d.get("query") or {}).get("pages", {}).values(), key=lambda p: p.get("index", 99))
+shown = 0
 for p in pages:
     t = (p.get("extract") or "").strip().replace("\n", " ")
     if t:
         print(str(p.get("title", "")) + ": " + t)
+        shown += 1
+if shown:
+    print("出典: ウィキペディア")
 '

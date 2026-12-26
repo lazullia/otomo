@@ -440,14 +440,28 @@ fn evening_recap(
         None => (Vec::new(), 0, 0, 0, None),
     };
     let (seen_cal, seen_mail) = ev.noticed_counts(et);
+    let luna_note = ev.life_note().map(str::to_string);
     let counts = crate::evening::EveningCounts {
         cal_notices: seen_cal.max(mem_cal),
         mail_notices: seen_mail.max(mem_mail),
         pomodoro,
     };
+    let watch_note = l
+        .room_watch
+        .as_ref()
+        .and_then(crate::vision::RoomWatch::daily_summary);
+    let mut life_parts = Vec::new();
+    if let Some(lu) = luna_note {
+        life_parts.push(lu);
+    }
+    if let Some(w) = watch_note {
+        life_parts.push(w);
+    }
+    let combined_life = (!life_parts.is_empty()).then(|| life_parts.join("。"));
+    let ev = l.evening.as_mut()?;
 
     if let Some(sum) = summarizer {
-        ev.start_job(sum, &agenda, &turns, counts);
+        ev.start_job_with_life(sum, &agenda, &turns, counts, combined_life.as_deref());
         if let Some(recap) = ev.take_pending() {
             if let Some(e) = ev.fired(et) {
                 log.line(e);
@@ -714,6 +728,7 @@ mod pomodoro_tests {
             tone: None,
             touch: None,
             heard_doubt: None,
+            room_watch: None,
         }
     }
 
@@ -1007,6 +1022,7 @@ mod night_mail_tests {
             tone: None,
             touch: None,
             heard_doubt: None,
+            room_watch: None,
         }
     }
 
@@ -1238,6 +1254,7 @@ mod evening_tests {
             tone: None,
             touch: None,
             heard_doubt: None,
+            room_watch: None,
         }
     }
 

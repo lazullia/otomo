@@ -189,7 +189,8 @@ impl Store {
         fs::rename(&tmp, p).map_err(|e| format!("書けない: {e}"))
     }
 
-    /// 一時ファイルへ書き、fsync し、rename し、ディレクトリも fsync し、読み戻して一致したら成功。失敗したら新しいファイルは消す
+    /// 一時ファイルへ書き、fsync し、既存があれば退避してから rename し、ディレクトリも fsync し、
+    /// 読み戻して一致したら退避を消して成功。失敗したら元の中身に戻す（無かったときだけ消す）
     pub(super) fn write_durable(&self, p: &Path, body: &str) -> Result<(), String> {
         if self.keep_versions {
             return versions::write_verified(p, body.as_bytes(), None).map_err(|e| e.to_string());
@@ -197,31 +198,72 @@ impl Store {
         let parent = p.parent().ok_or_else(|| "書けない".to_string())?;
         make_private_dir(parent).map_err(|e| format!("書けない: {e}"))?;
         let tmp = p.with_extension("json.tmp");
-        {
-            let mut f = open_private(&tmp, false).map_err(|e| format!("書けない: {e}"))?;
-            f.write_all(body.as_bytes())
-                .map_err(|e| format!("書けない: {e}"))?;
-            f.sync_all().map_err(|e| format!("書けない: {e}"))?;
-        }
-        if let Err(e) = fs::rename(&tmp, p) {
+        let _ = fs::remove_file(&tmp);
+        let write_tmp = (|| -> std::io::Result<()> {
+            let mut f = open_private(&tmp, false)?;
+            f.write_all(body.as_bytes())?;
+            f.sync_all()
+        })();
+        if let Err(e) = write_tmp {
             let _ = fs::remove_file(&tmp);
             return Err(format!("書けない: {e}"));
         }
+        // 既存のファイルがあれば同じフォルダの別名へ本人だけの権限（0600）で退避する
+        let bak = p.with_extension("json.bak");
+        let has_bak = match fs::read(p) {
+            Ok(old) => {
+                let _ = fs::remove_file(&bak);
+                let write_bak = (|| -> std::io::Result<()> {
+                    let mut f = open_private(&bak, false)?;
+                    f.write_all(&old)?;
+                    f.sync_all()
+                })();
+                if let Err(e) = write_bak {
+                    let _ = fs::remove_file(&bak);
+                    let _ = fs::remove_file(&tmp);
+                    return Err(format!("書けない: {e}"));
+                }
+                true
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => {
+                let _ = fs::remove_file(&tmp);
+                return Err(format!("書けない: {e}"));
+            }
+        };
+        if let Err(e) = fs::rename(&tmp, p) {
+            let _ = fs::remove_file(&tmp);
+            if has_bak {
+                let _ = fs::remove_file(&bak);
+            }
+            return Err(format!("書けない: {e}"));
+        }
+        let rollback = || {
+            if has_bak {
+                let _ = fs::rename(&bak, p);
+            } else {
+                let _ = fs::remove_file(p);
+            }
+            let _ = fs::File::open(parent).and_then(|d| d.sync_all());
+        };
         if let Err(e) = fs::File::open(parent).and_then(|d| d.sync_all()) {
-            let _ = fs::remove_file(p);
+            rollback();
             return Err(format!("書けない: {e}"));
         }
         let got = match fs::read_to_string(p) {
             Ok(s) => s,
             Err(e) => {
-                let _ = fs::remove_file(p);
+                rollback();
                 return Err(format!("読めない: {e}"));
             }
         };
         let force_bad = self.fail_verify.swap(false, Ordering::SeqCst);
         if force_bad || got != body {
-            let _ = fs::remove_file(p);
+            rollback();
             return Err("読み戻せない".into());
+        }
+        if has_bak {
+            let _ = fs::remove_file(&bak);
         }
         Ok(())
     }
@@ -491,14 +533,14 @@ impl Store {
     }
 
     pub fn remove_week(&self, id: &str) -> usize {
-        ["json", "json.broken", "json.tmp"]
+        ["json", "json.broken", "json.tmp", "json.bak"]
             .iter()
             .filter(|e| fs::remove_file(self.period_path("week", id).with_extension(e)).is_ok())
             .count()
     }
 
     pub fn remove_month(&self, id: &str) -> usize {
-        ["json", "json.broken", "json.tmp"]
+        ["json", "json.broken", "json.tmp", "json.bak"]
             .iter()
             .filter(|e| fs::remove_file(self.period_path("month", id).with_extension(e)).is_ok())
             .count()

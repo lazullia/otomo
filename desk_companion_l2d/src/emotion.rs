@@ -7,6 +7,7 @@
 use crate::params::{
     ParamSet, BLUSH, BROWS, EYES, EYE_SMILE, EYE_SQUINTS, SWEAT, SWEAT_SWITCH,
 };
+use crate::rest::{LunaRestState, RestPose};
 pub use desk_companion_proto::look::Emotion;
 #[cfg(test)]
 use desk_companion_proto::state::Expression;
@@ -82,6 +83,44 @@ pub fn apply_idle_sleepy(set: &mut ParamSet) {
     for id in EYES {
         if let Some(v) = get(set, id) {
             put(set, id, v * 0.7);
+        }
+    }
+}
+
+/// 休憩・うとうと・居眠り・寝起き・穏やかな目元・照れを表情目標へ重ねる。
+/// まばたきで閉じている目（0.0）は開けない。
+pub fn apply_rest(set: &mut ParamSet, rest: &RestPose, calm: bool) {
+    let mut eye_scale = if rest.state == LunaRestState::WakingUp {
+        rest.wake_eye_open.clamp(0.0, 1.0)
+    } else {
+        (1.0 - rest.sleep_depth).clamp(0.0, 1.0)
+    };
+    if rest.stretch > 0.01 {
+        eye_scale *= (1.0 - 0.72 * rest.stretch).clamp(0.15, 1.0);
+    }
+    if eye_scale < 0.999 {
+        for id in EYES {
+            if let Some(v) = get(set, id) {
+                if v > 0.0 {
+                    put(set, id, (v * eye_scale).clamp(0.0, 1.5));
+                }
+            }
+        }
+    }
+    if calm {
+        if rest.smile_hint > 0.01 {
+            let want = (0.3 + 0.55 * rest.smile_hint).clamp(0.0, 1.0);
+            let cur = get(set, EYE_SMILE).unwrap_or(0.0);
+            if want > cur {
+                put(set, EYE_SMILE, want);
+            }
+        }
+        if rest.shy_hint > 0.01 {
+            let want = (0.75 * rest.shy_hint).clamp(0.0, 1.0);
+            let cur = get(set, BLUSH).unwrap_or(0.0);
+            if want > cur {
+                put(set, BLUSH, want);
+            }
         }
     }
 }
@@ -200,6 +239,30 @@ mod tests {
             ids.sort();
             ids.dedup();
             assert_eq!(ids.len(), n, "{e:?}");
+        }
+    }
+
+    #[test]
+    fn rest_sleep_closes_open_eyes_and_keeps_blink_closed() {
+        let sleeping = RestPose {
+            state: LunaRestState::Sleeping,
+            sleep_depth: 1.0,
+            ..RestPose::default()
+        };
+        let mut open = set_for(Emotion::Calm, Blink::Open);
+        apply_rest(&mut open, &sleeping, true);
+        for id in EYES {
+            assert_eq!(get(&open, id), Some(0.0), "{id}");
+        }
+        let wake = RestPose {
+            state: LunaRestState::WakingUp,
+            wake_eye_open: 0.6,
+            ..RestPose::default()
+        };
+        let mut closed = set_for(Emotion::Calm, Blink::Closed);
+        apply_rest(&mut closed, &wake, true);
+        for id in EYES {
+            assert_eq!(get(&closed, id), Some(0.0));
         }
     }
 }

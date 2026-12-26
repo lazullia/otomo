@@ -74,7 +74,12 @@ impl Clock {
             simulated: speed != 1.0 || start.is_some(),
         }
     }
+    /// 実の時計なら壁時計そのもの（`Instant` は macOS のスリープ中に進まないので、起点からの経過で出すと
+    /// スリープから戻ったあと実時刻より遅れる）。確かめ用の時計だけ起点＋経過×速さ。
     pub fn now(&self) -> f64 {
+        if !self.simulated {
+            return unix_now();
+        }
         self.start + self.base.elapsed().as_secs_f64() * self.speed
     }
 }
@@ -239,5 +244,13 @@ mod tests {
         assert!(c.simulated);
         assert!(c.now() >= 100.0 && c.now() < 101.0);
         assert!(!Clock::new(None, 1.0).simulated);
+    }
+
+    #[test]
+    fn real_clock_follows_wall_time() {
+        // 起点を過去にずらしても（スリープで Instant が止まった分の代わり）、実の時計は壁時計を返す
+        let mut c = Clock::new(None, 1.0);
+        c.start -= 3600.0;
+        assert!((c.now() - unix_now()).abs() < 1.0);
     }
 }

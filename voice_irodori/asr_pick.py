@@ -110,6 +110,12 @@ def yomi(text: str) -> str | None:
     return _yomi(norm(text)) if _yomi is not None else None
 
 
+def key_for(text: str) -> str:
+    """比べるための正規化文字列。macOS の読み（ローマ字）が使えれば読み、無ければ norm。"""
+    y = yomi(text)
+    return y if y is not None else norm(text)
+
+
 def score(text: str, heard: str) -> int:
     """文と聞き取った文の違いの数（小さいほど文に近い）。macOS では読み（ローマ字）で比べるので、漢字とかなの書き方の
     違いは数えない。読みにできなければ、そろえた字で比べる。"""
@@ -138,6 +144,28 @@ class Haas:
         lib.speech_result_text.restype = ctypes.c_char_p
         lib.speech_last_error.restype = ctypes.c_char_p
         lib.speech_model_free.argtypes = [vp]
+        # トークン時刻 API（あれば有効化。無ければ transcribe_tokens は空のトークン列を返す）
+        self._ts_opt = None
+        try:
+            lib.speech_option_from_name.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_int)]
+            lib.speech_option_from_name.restype = ctypes.c_int
+            lib.speech_request_set_bool.argtypes = [vp, ctypes.c_int, ctypes.c_int]
+            lib.speech_request_set_bool.restype = ctypes.c_int
+            lib.speech_result_token_count.argtypes = [vp]
+            lib.speech_result_token_count.restype = ctypes.c_size_t
+            lib.speech_result_token.argtypes = [
+                vp,
+                ctypes.c_size_t,
+                ctypes.POINTER(ctypes.c_double),
+                ctypes.POINTER(ctypes.c_double),
+                ctypes.POINTER(ctypes.c_char_p),
+            ]
+            lib.speech_result_token.restype = ctypes.c_int
+            opt = ctypes.c_int()
+            if lib.speech_option_from_name(b"timestamps", ctypes.byref(opt)) == _OK:
+                self._ts_opt = int(opt.value)
+        except AttributeError:
+            self._ts_opt = None
         self.lib = lib
         params = vp()
         if lib.speech_load_params_new(ctypes.byref(params)) != _OK:
@@ -153,16 +181,19 @@ class Haas:
         e = self.lib.speech_last_error()
         return e.decode("utf-8", "replace") if e else ""
 
-    def transcribe(self, samples, rate: int) -> str:
-        """samples は -1〜1 の float の並び（1ch）。16 kHz に間引いてから渡す。"""
+    def _run_request(self, samples, rate: int, *, timestamps: bool) -> tuple[str, list[tuple[float, float, str]]]:
+        """samples は -1〜1 の float の並び（1ch）。16 kHz に間引いてから渡す。
+        timestamps=True かつ speech.cpp が対応していれば (start_s, end_s, token_text) も返す（前置き 0.3 秒を差し引き済み）。"""
         import numpy as np
 
         x = np.asarray(samples, dtype=np.float32).reshape(-1)
+        orig_dur = len(x) / max(float(rate), 1.0)
         if rate > 16000 and rate % 16000 == 0:
             k = rate // 16000
             x = x[: len(x) // k * k].reshape(-1, k).mean(axis=1)
             rate = 16000
-        pad = np.zeros(rate * 3 // 10, dtype=np.float32)  # 常駐のマイクの前置きと同じく、前後に 0.3 秒の間
+        pad_s = 0.3
+        pad = np.zeros(int(round(rate * pad_s)), dtype=np.float32)  # 常駐のマイクの前置きと同じく、前後に 0.3 秒の間
         x = np.ascontiguousarray(np.concatenate([pad, x, pad]), dtype=np.float32)
         buf = x.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
         req = ctypes.c_void_p()
@@ -171,13 +202,35 @@ class Haas:
         try:
             if self.lib.speech_request_set_audio(req, buf, len(x), rate) != _OK:
                 raise RuntimeError(f"audio: {self._err()}")
+            if timestamps and self._ts_opt is not None:
+                if self.lib.speech_request_set_bool(req, self._ts_opt, 1) != _OK:
+                    raise RuntimeError(f"timestamps: {self._err()}")
             if self.lib.speech_transcribe(req) != _OK:
                 raise RuntimeError(f"transcribe: {self._err()}")
             r = self.lib.speech_request_result(req)
             t = self.lib.speech_result_text(r) if r else None
-            return t.decode("utf-8", "replace") if t else ""
+            text = t.decode("utf-8", "replace") if t else ""
+            tokens: list[tuple[float, float, str]] = []
+            if timestamps and self._ts_opt is not None and r:
+                cnt = int(self.lib.speech_result_token_count(r))
+                for idx in range(cnt):
+                    s, e, p = ctypes.c_double(0.0), ctypes.c_double(0.0), ctypes.c_char_p()
+                    if self.lib.speech_result_token(r, idx, ctypes.byref(s), ctypes.byref(e), ctypes.byref(p)) == _OK and p.value:
+                        s_adj = max(0.0, min(orig_dur, float(s.value) - pad_s))
+                        e_adj = max(s_adj, min(orig_dur, float(e.value) - pad_s))
+                        tokens.append((s_adj, e_adj, p.value.decode("utf-8", "replace")))
+            return text, tokens
         finally:
             self.lib.speech_request_free(req)
+
+    def transcribe(self, samples, rate: int) -> str:
+        """samples は -1〜1 の float の並び（1ch）。16 kHz に間引いてから渡す。"""
+        text, _ = self._run_request(samples, rate, timestamps=False)
+        return text
+
+    def transcribe_tokens(self, samples, rate: int) -> tuple[str, list[tuple[float, float, str]]]:
+        """書き起こし文とトークンごとの時刻 [(start_s, end_s, text), ...] を返す。"""
+        return self._run_request(samples, rate, timestamps=True)
 
     def close(self):
         if getattr(self, "model", None) is not None and self.model.value:

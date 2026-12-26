@@ -379,6 +379,18 @@ impl<V: VoiceSource> VoiceSource for CachedVoice<V> {
     fn warm(&mut self) -> bool {
         self.inner.warm()
     }
+    fn park(&mut self) -> Result<(), String> {
+        self.inner.park()
+    }
+    fn resume(&mut self) -> Result<(), String> {
+        self.inner.resume()
+    }
+    fn is_parked(&self) -> bool {
+        self.inner.is_parked()
+    }
+    fn park_settled(&self) -> bool {
+        self.inner.park_settled()
+    }
 }
 
 /// 箱の確かめ用の偽物: 文の長さに応じた母音の並びを、決めた遅れの後に、決めた間隔で少しずつ渡す。
@@ -627,6 +639,22 @@ impl<V: VoiceSource> VoiceSource for SentenceSplit<V> {
         self.inner.warm()
     }
 
+    fn park(&mut self) -> Result<(), String> {
+        self.inner.park()
+    }
+
+    fn resume(&mut self) -> Result<(), String> {
+        self.inner.resume()
+    }
+
+    fn is_parked(&self) -> bool {
+        self.inner.is_parked()
+    }
+
+    fn park_settled(&self) -> bool {
+        self.inner.park_settled()
+    }
+
     /// 最初の区切りが届いたときには、次の区切りはもう作り始めている（`poll` で渡す）ので、その字数を返す
     fn next_chars(&self) -> Option<usize> {
         self.making
@@ -813,6 +841,9 @@ impl VoiceSource for Fallback {
     fn set_style(&mut self, caption: Option<&str>) {
         self.primary.set_style(caption)
     }
+    fn arm_join(&mut self, on: bool) {
+        self.primary.arm_join(on)
+    }
     fn prepare_pieces(&self, text: &str) -> Vec<String> {
         self.primary.prepare_pieces(text)
     }
@@ -836,6 +867,10 @@ impl VoiceSource for Fallback {
 
     fn begin_whole(&mut self, text: &str) -> Result<(), String> {
         self.start(text, true)
+    }
+
+    fn continue_after(&mut self, early: &str, full: &str) -> bool {
+        !self.using_backup && self.primary.continue_after(early, full)
     }
 
     fn poll(&mut self) -> VoiceChunk {
@@ -889,6 +924,23 @@ impl VoiceSource for Fallback {
 
     fn warm(&mut self) -> bool {
         !self.using_backup && self.primary.warm()
+    }
+
+    // 主の声（Irodori）だけを止め・戻す。代わりの声（OS の声など）は触らない（止めた間の代替も保てる）
+    fn park(&mut self) -> Result<(), String> {
+        self.primary.park()
+    }
+
+    fn resume(&mut self) -> Result<(), String> {
+        self.primary.resume()
+    }
+
+    fn is_parked(&self) -> bool {
+        self.primary.is_parked()
+    }
+
+    fn park_settled(&self) -> bool {
+        self.primary.park_settled()
     }
 }
 
@@ -1518,5 +1570,188 @@ mod gather_tests {
             0,
         );
         assert!(o.done && o.samples.is_empty());
+    }
+}
+
+/// 声の包み（CachedVoice・SentenceSplit・Fallback）が park / resume などを内側へ渡すことの確かめ
+#[cfg(test)]
+mod park_delegate_tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    #[derive(Default)]
+    struct SpyState {
+        parked: bool,
+        settled: bool,
+        parks: usize,
+        resumes: usize,
+        fail_park: Option<String>,
+        fail_resume: Option<String>,
+        arm_joins: Vec<bool>,
+        continue_afters: Vec<(String, String)>,
+        continue_ret: bool,
+        begin_fails: bool,
+    }
+
+    struct Spy(Rc<RefCell<SpyState>>);
+
+    impl Spy {
+        fn new() -> (Self, Rc<RefCell<SpyState>>) {
+            let st = Rc::new(RefCell::new(SpyState {
+                settled: true,
+                ..SpyState::default()
+            }));
+            (Self(st.clone()), st)
+        }
+    }
+
+    impl VoiceSource for Spy {
+        fn name(&self) -> String {
+            "spy".into()
+        }
+        fn begin(&mut self, _text: &str) -> Result<(), String> {
+            let st = self.0.borrow();
+            if st.begin_fails || st.parked {
+                return Err("今は作れない".into());
+            }
+            Ok(())
+        }
+        fn poll(&mut self) -> VoiceChunk {
+            VoiceChunk {
+                done: true,
+                ..VoiceChunk::default()
+            }
+        }
+        fn arm_join(&mut self, on: bool) {
+            self.0.borrow_mut().arm_joins.push(on);
+        }
+        fn continue_after(&mut self, early: &str, full: &str) -> bool {
+            let mut st = self.0.borrow_mut();
+            st.continue_afters.push((early.to_string(), full.to_string()));
+            st.continue_ret
+        }
+        fn park(&mut self) -> Result<(), String> {
+            let mut st = self.0.borrow_mut();
+            st.parks += 1;
+            if let Some(e) = st.fail_park.clone() {
+                return Err(e);
+            }
+            st.parked = true;
+            st.settled = false;
+            Ok(())
+        }
+        fn resume(&mut self) -> Result<(), String> {
+            let mut st = self.0.borrow_mut();
+            st.resumes += 1;
+            if let Some(e) = st.fail_resume.clone() {
+                return Err(e);
+            }
+            st.parked = false;
+            st.settled = true;
+            Ok(())
+        }
+        fn is_parked(&self) -> bool {
+            self.0.borrow().parked
+        }
+        fn park_settled(&self) -> bool {
+            self.0.borrow().settled
+        }
+    }
+
+    fn assert_park_roundtrip(v: &mut dyn VoiceSource, st: &Rc<RefCell<SpyState>>) {
+        assert!(!v.is_parked());
+        assert!(v.park_settled());
+
+        // park の失敗をそのまま返す
+        st.borrow_mut().fail_park = Some("止められない".into());
+        assert_eq!(v.park(), Err("止められない".into()));
+        assert!(!v.is_parked());
+        st.borrow_mut().fail_park = None;
+
+        // park が内側まで届き、is_parked / park_settled が内側を映す
+        v.park().unwrap();
+        assert!(v.is_parked());
+        assert!(!v.park_settled());
+        st.borrow_mut().settled = true;
+        assert!(v.park_settled());
+
+        // resume の失敗をそのまま返し、止まったまま
+        st.borrow_mut().fail_resume = Some("戻せない".into());
+        assert_eq!(v.resume(), Err("戻せない".into()));
+        assert!(v.is_parked());
+        st.borrow_mut().fail_resume = None;
+
+        // resume で元に戻る
+        v.resume().unwrap();
+        assert!(!v.is_parked());
+        assert!(v.park_settled());
+    }
+
+    #[test]
+    fn each_wrapper_delegates_park_resume_is_parked_and_park_settled() {
+        // CachedVoice
+        let (spy, st) = Spy::new();
+        let mut v = CachedVoice::new(spy);
+        assert_park_roundtrip(&mut v, &st);
+
+        // SentenceSplit
+        let (spy, st) = Spy::new();
+        let mut v = SentenceSplit::new(spy, 8, true);
+        assert_park_roundtrip(&mut v, &st);
+
+        // Fallback（主の声だけに渡し、予備の声は触らない）
+        let (primary, p_st) = Spy::new();
+        let (backup, b_st) = Spy::new();
+        let mut v = Fallback::new(Box::new(primary), Box::new(backup), 48_000);
+        assert_park_roundtrip(&mut v, &p_st);
+        assert_eq!(b_st.borrow().parks, 0);
+        assert_eq!(b_st.borrow().resumes, 0);
+        assert!(!b_st.borrow().parked);
+    }
+
+    #[test]
+    fn production_nesting_delegates_park_to_innermost_primary_voice() {
+        // 本番（setup.rs + main.rs）と同じ重ね方:
+        // CachedVoice(Box<SentenceSplit(Box<Fallback(Box<Irodori>, Box<SentenceSplit<OS>>)>)>)
+        let (primary, p_st) = Spy::new();
+        let (backup, b_st) = Spy::new();
+        let backup_split: Box<dyn VoiceSource> = Box::new(SentenceSplit::new(backup, 4, true));
+        let fb: Box<dyn VoiceSource> =
+            Box::new(Fallback::new(Box::new(primary), backup_split, 48_000));
+        let split: Box<dyn VoiceSource> = Box::new(SentenceSplit::new(fb, 8, true));
+        let mut voice: Box<dyn VoiceSource> = Box::new(CachedVoice::new(split));
+
+        assert_park_roundtrip(voice.as_mut(), &p_st);
+        assert_eq!(p_st.borrow().parks, 2); // 失敗 1 回 + 成功 1 回
+        assert_eq!(p_st.borrow().resumes, 2); // 失敗 1 回 + 成功 1 回
+        assert_eq!(b_st.borrow().parks, 0, "予備の声は止めない");
+        assert_eq!(b_st.borrow().resumes, 0, "予備の声は戻さない");
+    }
+
+    #[test]
+    fn fallback_delegates_arm_join_and_continue_after_to_primary() {
+        let (primary, p_st) = Spy::new();
+        let (backup, b_st) = Spy::new();
+        p_st.borrow_mut().continue_ret = true;
+        let mut fb = Fallback::new(Box::new(primary), Box::new(backup), 48_000);
+
+        fb.arm_join(true);
+        fb.arm_join(false);
+        assert_eq!(p_st.borrow().arm_joins, vec![true, false]);
+        assert!(b_st.borrow().arm_joins.is_empty());
+
+        assert!(fb.continue_after("早い。", "早い。続き。"));
+        assert_eq!(
+            p_st.borrow().continue_afters,
+            vec![("早い。".to_string(), "早い。続き。".to_string())]
+        );
+        assert!(b_st.borrow().continue_afters.is_empty());
+
+        // 代わりの声に切り替わっている間は主の声へ continue_after を渡さない
+        p_st.borrow_mut().begin_fails = true;
+        fb.begin("失敗する文。").unwrap();
+        assert!(!fb.continue_after("失敗する文。", "失敗する文。続き。"));
+        assert_eq!(p_st.borrow().continue_afters.len(), 1);
     }
 }

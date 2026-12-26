@@ -49,6 +49,7 @@ pub(super) struct Speak<'a> {
     pub story_look: &'a StoryLook,
     pub sleepy: &'a SleepyClock,
     pub web_story_audio: bool,
+    pub web_all_audio: bool,
     pub hold_frag_on: bool,
     pub web: &'a Option<crate::web_view::WebView>,
 }
@@ -100,6 +101,7 @@ pub(super) fn step(x: Speak<'_>) -> Flow {
         story_look,
         sleepy,
         web_story_audio,
+        web_all_audio,
         hold_frag_on,
         web,
     } = x;
@@ -540,12 +542,13 @@ chunks = turn.chunks));
         // r104: おやすみモードの声は、聞いている iPad の頁があればそちらへ（Mac の出口には同じ長さの無音を入れ、
         // 話し終えの判定・口の動きはそのまま）
         let to_web = *turn.to_web.get_or_insert_with(|| {
-            // r159: 台本の読み上げの声も同じ
-            let on = (*story_now || *script_now)
-                && web_story_audio
-                && web.as_ref().is_some_and(|v| v.audio_listeners() > 0);
+            // r159: 台本の読み上げの声も同じ。`--web-view-all-audio` 時は通常会話も含め全発話を流す
+            let want = web_all_audio || ((*story_now || *script_now) && web_story_audio);
+            let on = want && web.as_ref().is_some_and(|v| v.audio_listeners() > 0);
             if on {
-                log.line(if *script_now {
+                log.line(if web_all_audio && !*story_now && !*script_now {
+                    "声を /audio へ流す（--web-view-all-audio）".to_string()
+                } else if *script_now {
                     "台本の読み上げの声を iPad の頁から鳴らす（r159）".to_string()
                 } else {
                     "おやすみモードの声を iPad の頁から鳴らす（r104）".to_string()

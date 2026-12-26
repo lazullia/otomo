@@ -33,9 +33,11 @@ use desk_companion_l2d::panel::{apply, read_keys, title, Panel, KEY_HELP};
 #[cfg(feature = "live2d")]
 use desk_companion_l2d::params::{from_state_with, Profile, Smoother};
 #[cfg(feature = "live2d")]
-use desk_companion_l2d::raster::Canvas;
+use desk_companion_l2d::raster::{Canvas, Plate};
 #[cfg(feature = "live2d")]
-use desk_companion_l2d::react::{IdleSleepy, Reactor};
+use desk_companion_l2d::react::Reactor;
+#[cfg(feature = "live2d")]
+use desk_companion_l2d::rest::{LunaRest, LunaRestState, RestCtx, RestEvent, RestPose};
 use desk_companion_proto::conductor::Conductor;
 use desk_companion_proto::look::{Emotion, EyeFlash, Framing, Hand, ReactionKind};
 use desk_companion_proto::machine::{Command, Timing as MachineTiming};
@@ -155,10 +157,12 @@ pub fn run(
     let mut notice: Option<Vec<(String, String)>> = None;
     let mut notice_digest = false;
     let mut last_talk_end = 0u64;
+    let mut last_voice_warm: Option<u64> = None;
     // r36: 話しているイベントと、最後のやり取りの時刻（ext の時計の UNIX 秒）
     let mut ext_now: Option<crate::ext::ExtEvent> = None;
     // r109: 朝の一言の後ろに足す、まとめの話題の文（朝の一言を話すと決めたときだけ）
     let mut digest_tail: Option<String> = None;
+    let mut dg_tail: Option<String> = None;
     let mut ext_last_talk: Option<i64> = None;
     let mut ext_seen_talk_end = 0u64;
     // r55: ラジオの一言を話している（窓の題に ON AIR を出す）
@@ -286,7 +290,13 @@ pub fn run(
     #[cfg(feature = "live2d")]
     let mut reactor = Reactor::with_seed(ambient_seed);
     #[cfg(feature = "live2d")]
-    let mut idle_sleepy_ctx = IdleSleepy::with_seed(ambient_seed);
+    let mut luna_rest = LunaRest::with_seed(ambient_seed ^ 0x4c55_4e41);
+    #[cfg(feature = "live2d")]
+    let mut rest_pose = RestPose::default();
+    #[cfg(feature = "live2d")]
+    let mut ambient_light = crate::backdrop::AmbientLight::default();
+    #[cfg(feature = "live2d")]
+    let mut last_life_day: Option<i64> = None;
     #[cfg(feature = "live2d")]
     let mut was_thinking = false;
     #[cfg(feature = "live2d")]
@@ -307,6 +317,8 @@ pub fn run(
     let mut gestures = Gestures::default();
     #[cfg(feature = "live2d")]
     let mut last_hand = Hand::Rest;
+    #[cfg(feature = "live2d")]
+    let mut last_tease = None;
     #[cfg(feature = "live2d")]
     if let (true, Some(dir)) = (
         ambient_on && win.is_some(),
@@ -348,6 +360,8 @@ pub fn run(
     #[cfg(feature = "live2d")]
     let mut pointer = crate::touch::Pointer::default();
     let mut touch_due: Option<crate::touch::Reaction> = None;
+    let mut watch_due: Option<String> = None;
+    let mut last_dg: Option<(String, String, u64)> = None;
     // r18: 出口へ渡した声（turn.sent）の周波数
     let mut sent_rate = 0u32;
     // r26: 考え始めた時刻（--llm-stream の最初の区切りの記録用）
@@ -369,6 +383,12 @@ pub fn run(
     let mut panel = Panel::default();
     let mut last_title = 0u64;
     #[cfg(feature = "live2d")]
+    let mut last_web_status = 0u64;
+    #[cfg(feature = "live2d")]
+    let mut last_web_reply = String::new();
+    #[cfg(feature = "live2d")]
+    let mut web_reply_seq = 0u64;
+    #[cfg(feature = "live2d")]
     let (fps_full, fps_calm) = cfg
         .window
         .as_ref()
@@ -383,6 +403,8 @@ pub fn run(
     #[cfg(feature = "live2d")]
     let mut threads_now = 0usize;
     let mut mem_page: Option<crate::memory::page::Remote> = None;
+    #[cfg_attr(not(feature = "live2d"), allow(unused_variables, unused_assignments))]
+    let mut has_web_stories = false;
     #[cfg_attr(not(feature = "live2d"), allow(unused_mut))]
     let mut web = cfg
         .window
@@ -400,6 +422,7 @@ pub fn run(
                     .and_then(|s| s.dir())
                     .map(PathBuf::from)
             });
+            has_web_stories = stories.is_some();
             let memory = match (c.memory, cfg.memory.is_some(), c.token_file.as_deref()) {
                 (false, ..) => None,
                 (true, false, _) => {
@@ -428,7 +451,15 @@ pub fn run(
             .as_ref()
             .and_then(|w| w.web.as_ref())
             .is_some_and(|c| c.story_audio);
-    if web_story_audio {
+    let web_all_audio = web.is_some()
+        && cfg
+            .window
+            .as_ref()
+            .and_then(|w| w.web.as_ref())
+            .is_some_and(|c| c.all_audio);
+    if web_all_audio {
+        log.line("3D フロントエンド向け声配信: /audio に聞き手がつながっている間は全ての声を流す（--web-view-all-audio）".to_string());
+    } else if web_story_audio {
         log.line("おやすみモードの声（r104）: 頁で「音を iPad で鳴らす」を押した iPad があれば、そちらから鳴らす（Mac は無音）".to_string());
     }
     // r95: 2 枚目の画面を見る（2 秒ごと）。移す前の位置を覚えておき、消えたら戻す
@@ -560,7 +591,12 @@ pub fn run(
             }
         }
         // r105・r115: 待っている間だけ、決めた間隔で LLM の重みと声の作り手を温める（何か話したら数え直す。おやすみモードの間はしない）
-        let idle = matches!(phase, Phase::Waiting) && !story_now && !script_busy;
+        // 呼びかけ待ち中の生活音による短い Recognizing でカウントを巻き戻さない
+        let wake_engaged_now = voice_engaged(
+            cfg.live.as_ref().is_some_and(|l| l.wake.on),
+            cfg.live.as_ref().is_some_and(|l| l.wake.is_open()),
+        );
+        let idle = is_passive_wait(&phase, wake_engaged_now) && !story_now && !script_busy;
         warm.tick(
             now,
             idle,
@@ -569,7 +605,13 @@ pub fn run(
                 send_history(llm, &conv_hist, hist_n > 0, now);
                 llm.is_some_and(|w| w.keep_warm(n))
             },
-            || voice.warm(),
+            || {
+                let ok = voice.warm();
+                if ok {
+                    last_voice_warm = Some(now);
+                }
+                ok
+            },
         )
         .into_iter()
         .for_each(|n| log.line(n));
@@ -741,8 +783,10 @@ pub fn run(
                     cut_now: &mut cut_now,
                     listen_bc_play: &mut listen_bc_play,
                     last_talk_end,
+                    last_voice_warm: &mut last_voice_warm,
                     dg_ready: &mut dg_ready,
                     dg_asked: &mut dg_asked,
+                    dg_tail: &mut dg_tail,
                     dg_want: &mut dg_want,
                     dg_from_probe: &mut dg_from_probe,
                     pomo_now: &mut pomo_now,
@@ -777,6 +821,8 @@ pub fn run(
                     script_busy,
                     draining,
                     touch_due: &mut touch_due,
+                    watch_due: &mut watch_due,
+                    last_dg: &mut last_dg,
                 });
                 if let Flow::Next = flow {
                     continue;
@@ -802,6 +848,7 @@ pub fn run(
                     dg_ready: &mut dg_ready,
                     dg_from_probe: &mut dg_from_probe,
                     dg_asked: &mut dg_asked,
+                    dg_tail: &mut dg_tail,
                     conv_hist: &mut conv_hist,
                     held_frag: &mut held_frag,
                     chat_ev: &mut chat_ev,
@@ -820,6 +867,7 @@ pub fn run(
                     hist_n,
                     story_look: &story_look,
                     sleepy: &sleepy,
+                    last_dg: &last_dg,
                 });
                 if let Flow::Next = flow {
                     continue;
@@ -841,6 +889,7 @@ pub fn run(
                     notice: &mut notice,
                     ext_now: &mut ext_now,
                     digest_tail: &mut digest_tail,
+                    dg_tail: &mut dg_tail,
                     story_now: &mut story_now,
                     cut_now: &mut cut_now,
                     stale_replies: &mut stale_replies,
@@ -905,6 +954,7 @@ pub fn run(
                     story_look: &story_look,
                     sleepy: &sleepy,
                     web_story_audio,
+                    web_all_audio,
                     hold_frag_on,
                     web: &web,
                 });
@@ -991,9 +1041,23 @@ pub fn run(
                 } else {
                     button.update(wnd.is_active(), space, mouse_down)
                 };
-                if let Some(t) = cfg.live.as_mut().and_then(|l| l.touch.as_mut()) {
+                if let Some(l) = cfg.live.as_mut() {
+                    let playing_now = gestures.hand() == Hand::Foxtail;
                     for g in touches {
-                        let Some(r) = t.on(g, now) else { continue };
+                        let Some(r) = l
+                            .touch
+                            .as_mut()
+                            .and_then(|t| t.on_with_context(g, now, rest_pose.state, playing_now))
+                        else {
+                            continue;
+                        };
+                        if ambient_on {
+                            for ev in luna_rest.on_touch() {
+                                if let RestEvent::StateChanged(s) = ev {
+                                    log.line(format!("暮らし: ルナ {}", s.label()));
+                                }
+                            }
+                        }
                         if matches!(phase, Phase::Waiting) && touch_due.is_none() {
                             touch_due = Some(r);
                         } else {
@@ -1020,27 +1084,157 @@ pub fn run(
                 }
                 let dt = ((now - last_frame).max(1) as f32 / 1000.0).min(0.1);
                 last_frame = now;
-                let thinking_now = matches!(phase, Phase::Thinking | Phase::Recognizing)
+                let waiting = matches!(phase, Phase::Waiting | Phase::Recognizing);
+                let wake_on = cfg.live.as_ref().is_some_and(|l| l.wake.on);
+                let wake_open_now = cfg.live.as_ref().is_some_and(|l| l.wake.is_open());
+                let engaged_voice = voice_engaged(wake_on, wake_open_now);
+                // 呼びかけ待ち中の生活音（in_speech / Recognizing）で休憩や考え中仕草・FPS を乱さない
+                let thinking_now = matches!(phase, Phase::Thinking)
+                    || (matches!(phase, Phase::Recognizing) && engaged_voice)
                     || dg_want.is_some()
                     || dg_asked.is_some();
-                let waiting = matches!(phase, Phase::Waiting | Phase::Recognizing);
-                // 聞いている間（呼びかけの窓・発話中）は待機扱いにしない
-                let wake_open_now = cfg.live.as_ref().is_some_and(|l| l.wake.is_open());
                 let in_speech_now = cfg
                     .live
                     .as_ref()
                     .and_then(|l| l.mic.as_ref())
                     .is_some_and(|m| m.in_speech());
-                let listening_now = (waiting && wake_open_now) || in_speech_now;
+                let listening_now = (waiting && wake_open_now) || (in_speech_now && engaged_voice);
                 let speaking_now = matches!(phase, Phase::Speaking);
+                let sleepy_now = sleepy.now();
                 let idle_sleepy = mood::is_idle_sleepy(
-                    sleepy.now(),
+                    sleepy_now,
                     listening_now,
                     speaking_now,
                     thinking_now || ambient.thinking_weight() > 0.01,
                 );
-                if sleepy.hours.is_some() {
-                    let want_blink_ms = if idle_sleepy {
+                let hour = crate::notice::local_hour(unix_now_s(), sleepy.offset_s);
+                let dark = cfg
+                    .live
+                    .as_ref()
+                    .and_then(|l| l.ext.as_ref())
+                    .is_some_and(|x| x.gate.is_dark());
+                let pomo_work = cfg
+                    .live
+                    .as_ref()
+                    .and_then(|l| l.pomodoro.as_ref())
+                    .is_some_and(|p| p.quiet());
+                let pomo_break = pomo_view(cfg.live.as_ref())
+                    .is_some_and(|v| v.kind != desk_companion_proto::look::TimerKind::Work);
+                let muted_now = cfg
+                    .live
+                    .as_ref()
+                    .and_then(|l| l.inbox.as_ref())
+                    .is_some_and(|ic| ic.gate.muted(ic.clock.now()));
+                let quiet_for = now.saturating_sub(last_talk_end.max(start));
+                let now_unix_s = unix_now_s();
+                let local_day = (now_unix_s + sleepy.offset_s).div_euclid(crate::notice::DAY_S);
+                if last_life_day != Some(local_day) {
+                    last_life_day = Some(local_day);
+                    luna_rest.reset_daily_naps();
+                }
+                let weather_hint = cfg
+                    .weather
+                    .as_ref()
+                    .map(|w| w.climate_hint(now))
+                    .unwrap_or_default();
+                let (room_cold, _room_hot) = cfg
+                    .live
+                    .as_ref()
+                    .and_then(|l| l.ext.as_ref())
+                    .map(|x| x.gate.room_climate(now_unix_s))
+                    .unwrap_or((false, false));
+                let today_iso = crate::memory::date_of(now_unix_s, sleepy.offset_s);
+                let month = crate::memory::parse_month(&today_iso[..7]).map_or(0, |(_, m)| m);
+                let winter = matches!(month, 12 | 1 | 2);
+                let cold_now = weather_hint.cold || room_cold;
+                if let Some(ev) = cfg.live.as_mut().and_then(|l| l.evening.as_mut()) {
+                    ev.set_life_note(luna_rest.daily_summary().map(str::to_string));
+                }
+                if let Some(rw) = cfg.live.as_mut().and_then(|l| l.room_watch.as_mut()) {
+                    let watch_busy = !matches!(phase, Phase::Waiting)
+                        || listening_now
+                        || thinking_now
+                        || speaking_now
+                        || story_now
+                        || script_busy
+                        || radio_now
+                        || evening_now
+                        || evening_gen
+                        || cfg.memory.as_ref().is_some_and(crate::memory::Memory::has_job);
+                    let wctx = crate::vision::WatchCtx {
+                        now_ms: now,
+                        local_day,
+                        hour,
+                        dark,
+                        pomo_work,
+                        muted: muted_now,
+                        sleeping: ambient_on && rest_pose.state.is_sleeping_like(),
+                        busy: watch_busy,
+                        quiet_for_ms: quiet_for,
+                        winter,
+                        cold: cold_now,
+                    };
+                    let (say, note) = rw.tick(wctx);
+                    if let Some(n) = note {
+                        log.line(n);
+                    }
+                    if let Some(line) = say {
+                        if watch_due.is_none() {
+                            watch_due = Some(line);
+                        }
+                    }
+                }
+                if pomo_work && gestures.playing() {
+                    gestures.stop_play();
+                }
+                let mut doze_nod = false;
+                if ambient_on {
+                    let can_rest = is_passive_wait(&phase, engaged_voice)
+                        && !listening_now
+                        && !(story_now || script_busy || radio_now || evening_now);
+                    let busy_now = listening_now || speaking_now || thinking_now;
+                    let rctx = RestCtx {
+                        can_rest,
+                        busy: busy_now,
+                        playing_cat: gestures.hand() == Hand::Foxtail,
+                        cat_present: false,
+                        cat_sleeping: false,
+                        cat_ignored: false,
+                        pomo_work,
+                        pomo_break,
+                        sleepy_hours: sleepy_now,
+                        late_evening: !(6..23).contains(&hour),
+                        room_dark: dark,
+                        quiet_secs: quiet_for as f32 / 1000.0,
+                    };
+                    let (rp, revents) = luna_rest.step(dt, rctx);
+                    rest_pose = rp;
+                    for ev in revents {
+                        match ev {
+                            RestEvent::StateChanged(s) => {
+                                log.line(format!("暮らし: ルナ {}", s.label()));
+                            }
+                            RestEvent::DozeNod => {
+                                doze_nod = true;
+                            }
+                            RestEvent::CaughtPlaying => {
+                                if !turn.felt {
+                                    turn.feeling = Emotion::Shy;
+                                }
+                            }
+                            RestEvent::WokenFromSleep => {
+                                log.line("暮らし: 居眠りから起きた".into());
+                            }
+                        }
+                    }
+                }
+                if ambient_on || sleepy.hours.is_some() {
+                    let want_blink_ms = if ambient_on && rest_pose.state == LunaRestState::Sleeping
+                    {
+                        60_000
+                    } else if idle_sleepy
+                        || (ambient_on && rest_pose.state == LunaRestState::Dozing)
+                    {
                         7_000
                     } else {
                         MachineTiming::default().blink_interval_ms()
@@ -1062,6 +1256,14 @@ pub fn run(
                     turn.sent.clear();
                     turn.sent.shrink_to_fit();
                 }
+                let eff_feeling = if ambient_on
+                    && luna_rest.has_sleepy_afterglow()
+                    && turn.feeling == Emotion::Calm
+                {
+                    Emotion::Sleepy
+                } else {
+                    turn.feeling
+                };
                 let mut target = from_state_with(&st, Profile::Rich);
                 // r53: 口の開き（ParamMouthOpenY）だけを鳴らしている声の強さの段に置き換える。口の形（母音）はそのまま
                 if mouth_level_on {
@@ -1078,9 +1280,15 @@ pub fn run(
                         None => mouth_level = Default::default(),
                     }
                 }
-                emotion::apply(&mut target, turn.feeling);
-                if idle_sleepy && turn.feeling == Emotion::Calm {
+                emotion::apply(&mut target, eff_feeling);
+                if idle_sleepy
+                    && eff_feeling == Emotion::Calm
+                    && (!ambient_on || rest_pose.sleep_depth < 0.05)
+                {
                     emotion::apply_idle_sleepy(&mut target);
+                }
+                if ambient_on {
+                    emotion::apply_rest(&mut target, &rest_pose, eff_feeling == Emotion::Calm);
                 }
                 let mut set = smoother.step(&target, dt);
                 if ambient_on {
@@ -1094,7 +1302,12 @@ pub fn run(
                         }
                     }
                     was_thinking = thinking_now;
-                    set.values.extend(ambient.step(dt, st.mouth, turn.feeling));
+                    set.values.extend(ambient.step_with_rest(
+                        dt,
+                        st.mouth,
+                        eff_feeling,
+                        Some(&rest_pose),
+                    ));
                     // 2026-11-11: 仕草
                     if let Some(f) = turn.flash.take() {
                         log.line(format!("仕草: {}", f.label()));
@@ -1105,23 +1318,31 @@ pub fn run(
                     } else {
                         Hand::Rest
                     };
-                    let pomo_break = pomo_view(cfg.live.as_ref())
-                        .is_some_and(|v| v.kind != desk_companion_l2d::panel::TimerKind::Work);
-                    let quiet_for = now.saturating_sub(last_talk_end.max(start));
                     let bored = matches!(phase, Phase::Waiting)
-                        && !(waiting && wake_open_now)
-                        && !(story_now || script_busy)
+                        && !wake_open_now
+                        && !story_now
+                        && !script_busy
+                        && !pomo_work
+                        && !dark
+                        && !rest_pose.state.is_sleeping_like()
                         && (pomo_break || quiet_for >= GESTURE_BORED_MS);
                     set.values.extend(gestures.step(dt, want, bored));
+                    let tease = gestures.tease().map(|t| t.0);
+                    if tease != last_tease {
+                        if let Some(t) = tease {
+                            log.line(format!("仕草: 猫じゃらしを{}", t.label()));
+                        }
+                        last_tease = tease;
+                    }
                     if gestures.hand() != last_hand {
                         last_hand = gestures.hand();
                         log.line(format!("仕草: 手 {}", last_hand.label()));
                     }
-                    // r156: 話し始めと深夜待機中の反応の仕草（物理の前に重ねる）
+                    // r156: 話し始めと眠い待機中の反応の仕草（物理の前に重ねる）
                     if let Some(kind) = turn.react.take() {
                         let label = reactor.trigger(kind);
                         log.line(format!("仕草: 反応（{label}）"));
-                    } else if idle_sleepy_ctx.step(dt, idle_sleepy, reactor.is_active()) {
+                    } else if doze_nod && !reactor.is_active() {
                         let label = reactor.trigger(ReactionKind::NodOff);
                         log.line(format!("仕草: 反応（{label}）"));
                     }
@@ -1129,23 +1350,52 @@ pub fn run(
                 }
                 m.update(dt, &set);
                 if let Some(bd) = backdrop.as_mut() {
-                    let hour = crate::notice::local_hour(unix_now_s(), sleepy.offset_s);
-                    let dark = cfg
-                        .live
-                        .as_ref()
-                        .and_then(|l| l.ext.as_ref())
-                        .is_some_and(|x| x.gate.is_dark());
                     if let Some(line) = bd.step(now, hour, dark) {
                         log.line(line);
                     }
                 }
-                let fs = m.render_over(
-                    canvas,
-                    backdrop.as_ref().map(|b| b.pixels()),
-                    [0.93, 0.95, 0.97],
-                    *framing,
-                );
-                canvas.to_0rgb(buf);
+                let light_slot = cfg
+                    .window
+                    .as_ref()
+                    .and_then(|w| w.background.as_ref())
+                    .map_or_else(
+                        || crate::backdrop::DayBands::default().slot(hour),
+                        |b| b.bands.slot(hour),
+                    );
+                let tint = ambient_light.step(now, light_slot, dark);
+                let use_tint = backdrop.is_some()
+                    && ((tint[0] - 1.0).abs() > 1e-3
+                        || (tint[1] - 1.0).abs() > 1e-3
+                        || (tint[2] - 1.0).abs() > 1e-3);
+                let plate = backdrop.as_ref().map(|b| Plate {
+                    px: b.pixels(),
+                    w: canvas.width,
+                    h: canvas.height,
+                    x: 0,
+                    y: 0,
+                });
+                let fs = if use_tint {
+                    m.render_layered_fg_alpha(
+                        canvas,
+                        plate,
+                        [0.93, 0.95, 0.97],
+                        *framing,
+                        [0.0, 0.0],
+                    )
+                } else {
+                    m.render_layered(
+                        canvas,
+                        plate,
+                        [0.93, 0.95, 0.97],
+                        *framing,
+                        [0.0, 0.0],
+                    )
+                };
+                if use_tint {
+                    canvas.to_0rgb_tinted(buf, tint);
+                } else {
+                    canvas.to_0rgb(buf);
+                }
                 let mut info = m.panel_info();
                 panel.push(info.sway);
                 sway_sum += info.sway as f64;
@@ -1178,16 +1428,173 @@ pub fn run(
                     last_title = now;
                 }
                 if let Some(v) = web.as_mut() {
+                    for act in v.take_actions() {
+                        match act {
+                            crate::web_view::WebAction::Play => {
+                                if !pomo_work
+                                    && !rest_pose.state.is_sleeping_like()
+                                    && matches!(phase, Phase::Waiting)
+                                {
+                                    gestures.play(desk_companion_l2d::gesture::FOXTAIL_HOLD_S);
+                                    log.line("Web 操作: 猫じゃらしを出した".into());
+                                }
+                            }
+                            crate::web_view::WebAction::TogglePomo => {
+                                if let Some(p) = cfg.live.as_mut().and_then(|l| l.pomodoro.as_mut()) {
+                                    let t = p.clock.now();
+                                    let _ = p.toggle_key(t);
+                                    log.line(format!("Web 操作: 集中（{}）", p.status(t)));
+                                }
+                            }
+                            crate::web_view::WebAction::Talk => {
+                                if let Some(l) = cfg.live.as_mut() {
+                                    if l.wake.on {
+                                        let listening = matches!(phase, Phase::Waiting);
+                                        l.wake.button(now, listening);
+                                        log.line("Web 操作: 次の 1 回は呼びかけなしで聞く".into());
+                                    }
+                                }
+                            }
+                            crate::web_view::WebAction::ToggleMute => {
+                                if let Some(l) = cfg.live.as_mut() {
+                                    let busy = matches!(phase, Phase::Speaking | Phase::Thinking);
+                                    log.line(gate_key(
+                                        crate::notice::GateKey::Mute,
+                                        l,
+                                        busy,
+                                        &mut cut_now,
+                                    ));
+                                }
+                            }
+                            crate::web_view::WebAction::Look => {
+                                if matches!(phase, Phase::Waiting) && chat_ev.is_none() {
+                                    crate::discord_audio::set_chat_turn(false);
+                                    if let Some(l) = cfg.live.as_mut() {
+                                        if l.wake.on {
+                                            l.wake.button(now, true);
+                                        }
+                                    }
+                                    turn = Turn::default();
+                                    lip.wipe();
+                                    cut_now = false;
+                                    turn.timing.mark(Mark::SpeechEnd, now);
+                                    chat_ev = Some(crate::rec::RecEvent::Heard(
+                                        Ok("今の部屋の様子を見て、短く一言コメントして".to_string()),
+                                        0,
+                                    ));
+                                    pb = None;
+                                    phase = Phase::Recognizing;
+                                    log.line("Web 操作: 部屋の様子を見てもらう".into());
+                                }
+                            }
+                            crate::web_view::WebAction::ToggleWatch => {
+                                if let Some(rw) =
+                                    cfg.live.as_mut().and_then(|l| l.room_watch.as_mut())
+                                {
+                                    let paused = rw.toggle_paused();
+                                    log.line(format!(
+                                        "Web 操作: 部屋見守りを{}",
+                                        if paused { "一時停止した" } else { "再開した" }
+                                    ));
+                                }
+                            }
+                            crate::web_view::WebAction::Say(text) => {
+                                if matches!(phase, Phase::Waiting) && chat_ev.is_none() {
+                                    crate::discord_audio::set_chat_turn(false);
+                                    if let Some(l) = cfg.live.as_mut() {
+                                        if l.wake.on {
+                                            l.wake.button(now, true);
+                                        }
+                                    }
+                                    turn = Turn::default();
+                                    lip.wipe();
+                                    cut_now = false;
+                                    turn.timing.mark(Mark::SpeechEnd, now);
+                                    log.line(format!(
+                                        "Web 操作: テキストで話しかけ（{} 字、{}）",
+                                        text.chars().count(),
+                                        log.said(&text)
+                                    ));
+                                    chat_ev = Some(crate::rec::RecEvent::Heard(Ok(text), 0));
+                                    pb = None;
+                                    phase = Phase::Recognizing;
+                                }
+                            }
+                        }
+                    }
+                    if now >= last_web_status + 250 {
+                        if !reply.is_empty() && reply != last_web_reply {
+                            last_web_reply = reply.clone();
+                            web_reply_seq += 1;
+                        }
+                        let phase_code = if matches!(phase, Phase::Speaking) {
+                            "speaking"
+                        } else if matches!(phase, Phase::Thinking | Phase::Recognizing) {
+                            "thinking"
+                        } else if listening_now {
+                            "listening"
+                        } else {
+                            "idle"
+                        };
+                        let emotion_code = match eff_feeling {
+                            Emotion::Calm => "calm",
+                            Emotion::Happy => "happy",
+                            Emotion::Shy => "shy",
+                            Emotion::Sad => "sad",
+                            Emotion::Troubled => "troubled",
+                            Emotion::Surprised => "surprised",
+                            Emotion::Sleepy => "sleepy",
+                        };
+                        let luna_label = if matches!(phase, Phase::Speaking) {
+                            "お話し中"
+                        } else if listening_now {
+                            "聞いている"
+                        } else if ambient_on && rest_pose.state != LunaRestState::Awake {
+                            rest_pose.state.label()
+                        } else {
+                            "待機"
+                        };
+                        let pomo_label = pomo_view(cfg.live.as_ref())
+                            .map(|pv| {
+                                let label = if pv.kind == desk_companion_proto::look::TimerKind::Work {
+                                    "集中"
+                                } else {
+                                    "休憩"
+                                };
+                                let m = pv.secs_left / 60;
+                                let s = pv.secs_left % 60;
+                                format!("{label} {m:02}:{s:02}")
+                            })
+                            .unwrap_or_default();
+                        let (watch_label, watch_paused) = cfg
+                            .live
+                            .as_ref()
+                            .and_then(|l| l.room_watch.as_ref())
+                            .map(|rw| (rw.status_label(), rw.is_paused()))
+                            .unwrap_or_default();
+                        let has_memory = mem_page.is_some();
+                        let reply_esc = crate::web_view::json_escape(&last_web_reply);
+                        let heard_esc = crate::web_view::json_escape(turn.heard.as_deref().unwrap_or(""));
+                        v.set_status(format!(
+                            r#"{{"luna":"{luna_label}","phase":"{phase_code}","emotion":"{emotion_code}","reply":"{reply_esc}","reply_seq":{web_reply_seq},"heard":"{heard_esc}","cat":"","pomo":"{pomo_label}","muted":{muted_now},"watch":"{watch_label}","watch_paused":{watch_paused},"has_memory":{has_memory},"has_stories":{has_web_stories}}}"#
+                        ));
+                        last_web_status = now;
+                    }
                     v.offer(buf, canvas.width, canvas.height);
                 }
                 follow_step(follow.as_mut(), wnd, now, log);
-                let calm = matches!(phase, Phase::Waiting)
+                let calm = is_passive_wait(&phase, engaged_voice)
                     && !listening_now
                     && !(story_now || script_busy || radio_now)
                     && now.saturating_sub(last_talk_end.max(start)) >= CALM_AFTER_MS
                     && gestures.hand() == Hand::Rest
-                    && !reactor.is_active();
-                let want_fps = frame_rate(fps_full, fps_calm, calm);
+                    && !reactor.is_active()
+                    && (!ambient_on || !rest_pose.needs_full_fps);
+                let deep_sleep =
+                    (ambient_on && rest_pose.state.is_sleeping_like()) || idle_sleepy;
+                let web_viewers = web.as_ref().map_or(0, crate::web_view::WebView::viewers);
+                let want_fps =
+                    staged_frame_rate(fps_full, fps_calm, calm, deep_sleep, dark, web_viewers);
                 if want_fps != fps_now {
                     wnd.set_target_fps(want_fps as usize);
                     log.line(format!("窓: 1 秒に {want_fps} 枚まで描く"));
@@ -1249,4 +1656,70 @@ pub fn run(
         ));
     }
     results
+}
+
+/// ウェイクワード有効時は呼びかけ窓が開いている間だけ生活音を会話中扱いする。
+fn voice_engaged(wake_on: bool, wake_open: bool) -> bool {
+    !wake_on || wake_open
+}
+
+/// 待機中（または呼びかけ待ち中の生活音チェックの `Recognizing`）か。
+/// 呼びかけ待ち中の生活音チェックで FPS 上下・休憩途切れ・KeepWarm リセットを起こさないために使う。
+fn is_passive_wait(phase: &Phase, engaged_voice: bool) -> bool {
+    matches!(phase, Phase::Waiting) || (matches!(phase, Phase::Recognizing) && !engaged_voice)
+}
+
+/// 静かな間の段階的フレームレート（居眠り・消灯・視聴者なし時はさらに CPU を抑える）。
+#[cfg_attr(not(feature = "live2d"), allow(dead_code))]
+fn staged_frame_rate(
+    full: u32,
+    calm: u32,
+    is_calm: bool,
+    deep_sleep: bool,
+    dark: bool,
+    web_viewers: usize,
+) -> u32 {
+    let base = frame_rate(full, calm, is_calm);
+    if !is_calm || calm == 0 || web_viewers > 0 {
+        return base;
+    }
+    if dark && deep_sleep {
+        base.min(4)
+    } else if dark || deep_sleep {
+        base.min(8)
+    } else {
+        base
+    }
+}
+
+#[cfg(test)]
+mod staged_fps_tests {
+    use super::{is_passive_wait, staged_frame_rate, voice_engaged, Phase};
+
+    #[test]
+    fn staged_frame_rate_drops_further_when_sleeping_or_dark_without_viewers() {
+        assert_eq!(staged_frame_rate(30, 15, false, true, true, 0), 30);
+        assert_eq!(staged_frame_rate(30, 15, true, false, false, 0), 15);
+        assert_eq!(staged_frame_rate(30, 15, true, true, false, 0), 8);
+        assert_eq!(staged_frame_rate(30, 15, true, false, true, 0), 8);
+        assert_eq!(staged_frame_rate(30, 15, true, true, true, 0), 4);
+        assert_eq!(staged_frame_rate(30, 15, true, true, true, 1), 15);
+    }
+
+    #[test]
+    fn voice_engaged_ignores_ambient_noise_when_wake_window_closed() {
+        assert!(!voice_engaged(true, false));
+        assert!(voice_engaged(true, true));
+        assert!(voice_engaged(false, false));
+    }
+
+    #[test]
+    fn passive_wait_treats_background_recognizing_as_waiting() {
+        assert!(is_passive_wait(&Phase::Waiting, false));
+        assert!(is_passive_wait(&Phase::Waiting, true));
+        assert!(is_passive_wait(&Phase::Recognizing, false));
+        assert!(!is_passive_wait(&Phase::Recognizing, true));
+        assert!(!is_passive_wait(&Phase::Thinking, false));
+        assert!(!is_passive_wait(&Phase::Speaking, false));
+    }
 }

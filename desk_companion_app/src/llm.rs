@@ -295,7 +295,10 @@ pub struct ReplyStyle {
     pub mood: Option<std::sync::Arc<std::sync::atomic::AtomicU8>>,
     pub lora: Vec<(u32, f32)>,
     pub lora_down: bool,
+    pub plan: Option<Vec<(String, String)>>,
     pub dump: Option<std::path::PathBuf>,
+    /// オンデマンド部屋カメラの Unix ソケット（`--room-cam`。既定 None）
+    pub room_cam: Option<std::path::PathBuf>,
 }
 
 /// r27: 溶けやすい短い返事（約 5 字以下）を避ける手立て。`--avoid-short prompt,check,grammar`（既定オフ）
@@ -503,7 +506,9 @@ impl ReplyStyle {
             mood: None,
             lora: Vec::new(),
             lora_down: false,
+            plan: None,
             dump: None,
+            room_cam: None,
         }
     }
 }
@@ -512,6 +517,8 @@ pub trait Replier: Send {
     fn name(&self) -> String;
     /// 返事の生の文（整える前）。
     fn reply(&mut self, heard: &str, timeout: Duration) -> Result<String, String>;
+    /// 次の 1 ターンだけ添付するカメラ画像（base64 JPEG）とシステムメモ。
+    fn set_image(&mut self, _b64_jpeg: Option<String>, _hint: Option<String>) {}
     /// r26: 流れで返事を作る。文が伸びるたびに `on_text`（今までの全体）を呼ぶ。流れに対応しない作り手は全文を 1 度だけ渡す
     fn reply_stream(
         &mut self,
@@ -810,6 +817,9 @@ pub struct HttpReplier {
     lora_last: std::cell::Cell<Option<bool>>,
     /// r102: 頭の中（`--memory-dream`。無ければ r101 までと同じ system）
     head: Option<String>,
+    /// オンデマンド視覚ターンの一時画像（base64 JPEG）と補助ヒント
+    image_b64: Option<String>,
+    image_hint: Option<String>,
 }
 
 impl HttpReplier {
@@ -827,6 +837,8 @@ impl HttpReplier {
             primed: std::cell::Cell::new(None),
             lora_last: std::cell::Cell::new(None),
             head: None,
+            image_b64: None,
+            image_hint: None,
         }
     }
 
@@ -842,7 +854,11 @@ impl HttpReplier {
             .mood
             .as_ref()
             .map(|h| crate::memory::temper::apply(toned, crate::memory::temper::load(h)));
-        let base = with_capabilities(moody.as_deref().unwrap_or(toned), self.style.music, self.style.task_ask);
+        let moody = moody.as_deref().unwrap_or(toned);
+        let mut base = with_capabilities(moody, self.style.music, self.style.task_ask);
+        if self.style.room_cam.is_some() {
+            base.push_str("\n部屋のカメラ: 相手から「部屋見て」「これ何？」など見てもらう頼みが来たときだけ映像が1枚渡されます。");
+        }
         match &self.head {
             Some(h) => format!(
                 "{base}\n\n{HEAD_FRAME}{}\n{}",
@@ -855,9 +871,16 @@ impl HttpReplier {
 
     /// r48: 最後の利用者の発話の本文。記憶があれば頭に付ける（system と例は変えない）
     fn user_text(&self, heard: &str) -> String {
+        let plan = self
+            .style
+            .plan
+            .as_ref()
+            .filter(|_| crate::plan_critique::plan_heard(heard))
+            .map(|ex| crate::plan_critique::note(ex, heard))
+            .unwrap_or_default();
         match &self.memory {
-            Some(m) => format!("{m}{}", user_message(heard)),
-            None => user_message(heard),
+            Some(m) => format!("{m}{plan}{}", user_message(heard)),
+            None => format!("{plan}{}", user_message(heard)),
         }
     }
 
@@ -1019,7 +1042,11 @@ impl HttpReplier {
         history: &[(String, String)],
         user: &str,
     ) -> String {
-        let mut messages = vec![serde_json::json!({"role": "system", "content": system})];
+        let full_system = match &self.image_hint {
+            Some(h) if !h.is_empty() => format!("{system}\n{h}"),
+            _ => system.to_string(),
+        };
+        let mut messages = vec![serde_json::json!({"role": "system", "content": full_system})];
         for (a, b) in examples {
             messages.push(serde_json::json!({"role": "user", "content": a}));
             messages.push(serde_json::json!({"role": "assistant", "content": b}));
@@ -1031,7 +1058,17 @@ impl HttpReplier {
         if let Some(b) = said_before {
             messages.push(serde_json::json!({"role": "assistant", "content": b}));
         }
-        messages.push(serde_json::json!({"role": "user", "content": user}));
+        if let Some(img) = &self.image_b64 {
+            messages.push(serde_json::json!({
+                "role": "user",
+                "content": [
+                    {"type": "image_url", "image_url": {"url": format!("data:image/jpeg;base64,{img}")}},
+                    {"type": "text", "text": user},
+                ]
+            }));
+        } else {
+            messages.push(serde_json::json!({"role": "user", "content": user}));
+        }
         let mut b = serde_json::json!({
             "model": self.model,
             "messages": messages,
@@ -1041,7 +1078,7 @@ impl HttpReplier {
         });
         if let Some(n) = self.slot {
             b["id_slot"] = serde_json::json!(n);
-            b["cache_prompt"] = serde_json::json!(true);
+            b["cache_prompt"] = serde_json::json!(self.image_b64.is_none());
         }
         if let Some(g) = &self.style.grammar {
             b["grammar"] = serde_json::Value::String(g.clone());
@@ -1105,8 +1142,18 @@ pub fn http_post(
             Err(e) => return Err(format!("読めない: {e}")),
         }
     }
-    let text = String::from_utf8_lossy(&buf).to_string();
-    let (head, rest) = text.split_once("\r\n\r\n").ok_or("返事の形が違う")?;
+    parse_http_response(&buf)
+}
+
+/// 返事の生のバイト列を (状態の番号, 本文) にする。chunked はバイトのままほどいてから文字にする
+/// （区切りが日本語の字の途中に来ても割れない・化けない）。
+fn parse_http_response(buf: &[u8]) -> Result<(u16, String), String> {
+    let i = buf
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or("返事の形が違う")?;
+    let head = String::from_utf8_lossy(&buf[..i]);
+    let rest = &buf[i + 4..];
     let code: u16 = head
         .split_whitespace()
         .nth(1)
@@ -1116,28 +1163,19 @@ pub fn http_post(
         .to_ascii_lowercase()
         .contains("transfer-encoding: chunked");
     let body = if chunked {
-        dechunk(rest)
+        crate::llm_stream::Dechunker::default().push(rest)
     } else {
-        rest.to_string()
+        rest.to_vec()
     };
-    Ok((code, body))
-}
-
-fn dechunk(s: &str) -> String {
-    let mut out = String::new();
-    let mut rest = s;
-    while let Some((size, after)) = rest.split_once("\r\n") {
-        let n = usize::from_str_radix(size.trim(), 16).unwrap_or(0);
-        if n == 0 || after.len() < n {
-            break;
-        }
-        out.push_str(&after[..n]);
-        rest = after[n..].trim_start_matches("\r\n");
-    }
-    out
+    Ok((code, String::from_utf8_lossy(&body).into_owned()))
 }
 
 impl Replier for HttpReplier {
+    fn set_image(&mut self, b64_jpeg: Option<String>, hint: Option<String>) {
+        self.image_b64 = b64_jpeg;
+        self.image_hint = hint;
+    }
+
     fn name(&self) -> String {
         format!("OpenAI 互換の HTTP（{}、モデル {}）", self.addr, self.model)
     }
@@ -1352,7 +1390,9 @@ impl HttpReplier {
             .as_str()
             .ok_or("返事の文が無い")?;
         if let Some(p) = &self.style.dump {
-            dump_exchange(p, req, text);
+            if self.image_b64.is_none() {
+                dump_exchange(p, req, text);
+            }
         }
         // r14: 長さの上限で止まったときは、途中の文を落とす
         if v["choices"][0]["finish_reason"].as_str() == Some("length") {
@@ -1685,6 +1725,28 @@ impl ReplyWorker {
                         .take()
                         .filter(|(_, at)| at.elapsed().as_secs() <= EXT_CONTEXT_S)
                         .map(|(b, _)| b);
+                    let mut vision_used = false;
+                    if let Some(sock) = style.room_cam.as_deref() {
+                        if crate::vision::wants_vision(&heard) {
+                            vision_used = true;
+                            match crate::vision::snap_base64(sock, crate::vision::SNAP_TIMEOUT) {
+                                Ok(b64) => {
+                                    eprintln!("[room-cam] 1枚取得（base64 {} 字）", b64.len());
+                                    r.set_image(
+                                        Some(b64),
+                                        Some(crate::vision::vision_system_hint().into()),
+                                    );
+                                }
+                                Err(e) => {
+                                    eprintln!("[room-cam] 取得できず: {e}");
+                                    r.set_image(
+                                        None,
+                                        Some(crate::vision::vision_unavailable_hint().into()),
+                                    );
+                                }
+                            }
+                        }
+                    }
                     let mut sent_early = false;
                     let mut first_ms: Option<u128> = None;
                     let mut res = match style.stream {
@@ -1711,6 +1773,9 @@ impl ReplyWorker {
                             })
                         }
                     };
+                    if vision_used {
+                        r.set_image(None, None);
+                    }
                     let first_raw = res.clone().unwrap_or_default();
                     let mix = mix_kind(&first_raw);
                     let mut retried = false;
@@ -1945,6 +2010,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn chunk_boundary_inside_a_japanese_char_does_not_break() {
+        // 「こんにちは」（15 バイト）を字の途中（7 バイト目）で区切る
+        let b = "こんにちは".as_bytes();
+        let mut raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+        raw.extend_from_slice(b"7\r\n");
+        raw.extend_from_slice(&b[..7]);
+        raw.extend_from_slice(b"\r\n8\r\n");
+        raw.extend_from_slice(&b[7..]);
+        raw.extend_from_slice(b"\r\n0\r\n\r\n");
+        assert_eq!(parse_http_response(&raw), Ok((200, "こんにちは".to_string())));
+    }
+
+    #[test]
+    fn plain_body_and_bad_response() {
+        let raw = "HTTP/1.1 503 Busy\r\nContent-Length: 6\r\n\r\nまだ".as_bytes();
+        assert_eq!(parse_http_response(raw), Ok((503, "まだ".to_string())));
+        assert!(parse_http_response(b"HTTP/1.1 200 OK\r\n").is_err());
+    }
+
+    #[test]
     fn dump_exchange_appends_messages_and_reply() {
         let d = std::env::temp_dir().join(format!("dc-dump-{}", std::process::id()));
         let _ = std::fs::remove_file(&d);
@@ -1979,6 +2064,28 @@ mod tests {
         assert!(v.get("lora").is_none());
         let off = HttpReplier::new("x:1", "m", ReplyStyle::plain()).body("やあ");
         assert!(!off.contains("lora"));
+    }
+
+    #[test]
+    fn plan_note_only_for_plan_talk_and_system_stays_the_same() {
+        let off = HttpReplier::new("x:1", "m", ReplyStyle::plain());
+        let st = ReplyStyle {
+            plan: Some(crate::plan_critique::default_examples()),
+            ..ReplyStyle::plain()
+        };
+        let on = HttpReplier::new("x:1", "m", st);
+        let j = |b: String| serde_json::from_str::<serde_json::Value>(&b).unwrap();
+        let last = |v: &serde_json::Value| {
+            let m = v["messages"].as_array().unwrap();
+            m[m.len() - 1]["content"].as_str().unwrap().to_string()
+        };
+        let plan = "販路は直売所とネットでなんとかなると思う";
+        assert!(!last(&j(off.body(plan))).contains("甘いところ"));
+        let a = j(on.body(plan));
+        assert!(last(&a).contains("甘いところ") && last(&a).ends_with(&user_message(plan)));
+        assert!(!last(&j(on.body("ただいま"))).contains("甘いところ"));
+        assert_eq!(a["messages"][0], j(on.body("ただいま"))["messages"][0]);
+        assert!(last(&j(on.body_after(plan, "おかえり"))).contains("甘いところ"));
     }
 
     #[test]
@@ -3060,5 +3167,26 @@ mod avoid_short_tests {
     fn reply_chars_skips_spaces() {
         assert_eq!(reply_chars("いいね。"), 4);
         assert_eq!(reply_chars(" うん、 わかった。"), 8);
+    }
+
+    #[test]
+    fn http_replier_builds_multimodal_image_url_when_image_is_set() {
+        let mut hr = HttpReplier::new("127.0.0.1:8081", "gemma4", ReplyStyle::plain());
+        hr.set_image(
+            Some("AAAA".into()),
+            Some(crate::vision::vision_system_hint().into()),
+        );
+        let body: serde_json::Value = serde_json::from_str(&hr.body("部屋見て")).unwrap();
+        let msgs = body["messages"].as_array().unwrap();
+        assert!(msgs[0]["content"].as_str().unwrap().contains("カメラから1枚だけ"));
+        let last = msgs.last().unwrap();
+        let parts = last["content"].as_array().unwrap();
+        assert_eq!(parts[0]["type"], "image_url");
+        assert_eq!(parts[0]["image_url"]["url"], "data:image/jpeg;base64,AAAA");
+        assert_eq!(parts[1]["type"], "text");
+
+        hr.set_image(None, None);
+        let body2: serde_json::Value = serde_json::from_str(&hr.body("おはよう")).unwrap();
+        assert!(body2["messages"].as_array().unwrap().last().unwrap()["content"].is_string());
     }
 }

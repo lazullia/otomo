@@ -22,7 +22,7 @@ const SHY_HEARD: &[&str] = &[
     "素敵",
     "すてき",
 ];
-const SHY: &[&str] = &["照れ", "てれ", "恥ずかし", "はずかし"];
+const SHY: &[&str] = &["照れ", "てれ", "恥ずかし", "はずかし", "べ、別に", "別にいい", "しょうがない", "しかたない", "仕方ない", "ふん"];
 const SAD: &[&str] = &[
     "悲し",
     "かなし",
@@ -44,6 +44,9 @@ const SLEEPY: &[&str] = &[
     "あくび",
     "ふぁ",
     "うとうと",
+    "おねむ",
+    "まぶた",
+    "ぼーっと",
 ];
 const TROUBLED: &[&str] = &[
     "ごめん",
@@ -58,6 +61,9 @@ const TROUBLED: &[&str] = &[
     "心配",
     "疲れ",
     "つかれ",
+    "だるい",
+    "難し",
+    "むずかし",
 ];
 const SURPRISED: &[&str] = &[
     "えっ",
@@ -96,10 +102,19 @@ const HAPPY: &[&str] = &[
     "頑張",
     "がんば",
     "応援",
+    "助かった",
+    "助かる",
+    "おつかれ",
+    "お疲れ",
 ];
 
 fn has(text: &str, words: &[&str]) -> bool {
     words.iter().any(|w| text.contains(w))
+}
+
+fn is_troubled(reply: &str) -> bool {
+    let cleaned = reply.replace("おつかれ", "").replace("お疲れ", "");
+    has(&cleaned, TROUBLED)
 }
 
 pub fn classify(heard: Option<&str>, reply: &str) -> Emotion {
@@ -110,7 +125,7 @@ pub fn classify(heard: Option<&str>, reply: &str) -> Emotion {
         Emotion::Sad
     } else if has(heard, SLEEPY) || has(reply, SLEEPY) {
         Emotion::Sleepy
-    } else if has(reply, TROUBLED) {
+    } else if is_troubled(reply) {
         Emotion::Troubled
     } else if has(reply, SURPRISED) {
         Emotion::Surprised
@@ -368,5 +383,13 @@ mod tests {
         assert!(!is_idle_sleepy(true, true, false, false));
         assert!(!is_idle_sleepy(true, false, true, false));
         assert!(!is_idle_sleepy(true, false, false, true));
+    }
+
+    #[test]
+    fn tsundere_and_casual_keywords_classify_naturally() {
+        assert_eq!(classify(None, "べ、別に気にしてないし。"), Emotion::Shy);
+        assert_eq!(classify(None, "しょうがないわね。"), Emotion::Shy);
+        assert_eq!(classify(None, "今日はおつかれさま。"), Emotion::Happy);
+        assert_eq!(classify(Some("ちょっとまぶた重い"), "そうね。"), Emotion::Sleepy);
     }
 }

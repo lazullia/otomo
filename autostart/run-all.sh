@@ -43,6 +43,14 @@ BLEEXE=$BLEAPP/Contents/MacOS/ble-meter
 BLECFG=$T/config/ble-meter.json
 BLEMETER=0
 [[ -x $BLEEXE && -f $BLECFG ]] && $BLEEXE --check-config $BLECFG 2>/dev/null | grep -q '^enabled=true' && BLEMETER=1
+# オンデマンド部屋カメラ（RoomCam.app）。普段はカメラを閉じて待機し、視覚依頼時だけ 1 枚撮影
+CAMAPP=$T/mic-app/RoomCam.app
+CAMEXE=$CAMAPP/Contents/MacOS/room-cam
+CAMSOCK=/tmp/desk-companion-cam.sock
+ROOMCAM=0
+[[ -x $CAMEXE ]] && ROOMCAM=1
+CAMARGS=()
+(( ROOMCAM )) && CAMARGS=(--room-cam $CAMSOCK --room-watch)
 
 # 2026-11-12: オーナーの話「最初からオンでいいかも」（08:36）・08:41 の了承で、r117 --ext-night-mail-hold（夜のメールを朝に）・r118 --listen-long-ms 45000（長い話しかけ）・
 #   r58 --memory-recall・r59 --memory-forget-voice・r53 --mouth-voice-level を足した（r115 の温めと r116 の区切りは既定でオン）
@@ -57,21 +65,23 @@ BLEMETER=0
 # 2026-11-15: r158 --task-ask --task-queue $T/task-queue と task-runner（声や打った文で Claude / Gemini に短い作業を頼む。聞き返しのあと札を置き、結果は inbox。既定はオフだったのを、オーナーの話「マージして入れてみてもらえる？」でオン）。設定は $T/config/task-runner.json（timeout_s 0 = 時間の上限なし。止めるときは「さっきの依頼やめて」）
 # 2026-11-15: r159 --script-read（iPad の /stories 頁で選んだ台本をその場で読む）。合言葉なし（--web-view-token off）を外し、既定の $T/web-view-token（0600）を使う。オーナーの話「切り替えまでお願いしていい？」。iPad のブックマークは $T/web-view-url.txt の 2 行目に差し替える。iPad で聞くなら今までどおり頁の「音を iPad で鳴らす」。
 # 2026-11-28: --heard-doubt（短い一言・小さく短い声・擬音・切れ端のつなぎ・数字で深読みしない。崩れた文は一言聞き返す）。オーナーの話「マージと常駐入れるのは承認します」
+# 2026-12-03: --no-split-comma --tail-clean wave --tail-retry（普段の会話で Irodori の末尾に残る言葉にならない音対策）
 live() {
   if [[ $DC_RUNALL_TEST == 1 && -n "${DC_COMPANION_CMD:-}" ]]; then eval "$DC_COMPANION_CMD"; return; fi   # テスト専用
   local SYS; SYS="$(cat $P/prompts/system-v6.txt)"
-  $P/scripts/app-run.sh live --early-end --early-reply --filler --barge-in --barge-backchannel --listen-backchannel \
+  $P/scripts/app-run.sh live --early-end --early-reply --filler --barge-in --barge-backchannel \
     --delegate-search $P/scripts/web-search.sh --weather $P/scripts/weather-jma.sh \
     --llm-system "$SYS" --llm-examples marked --llm-examples-file $P/prompts/examples-v6.jsonl --llm-lora 0:0.3 --llm-lora-when down --haas-keywords ルナ --wake-log-text --hold-fragments --heard-doubt --wake-tail --llm-history 40 --llm-slot 0 --llm-ext-slot 1 --llm-keep-warm 240 --morning-agenda $T/cal/agenda-today.txt --memory-dir $T/mem --memory-daily --memory-rollup --memory-dream $T/obsidian/CompanionNotes --log-text --window-resizable --window-follow-extra --size 800x1000 --background-dir $P/assets/backgrounds --upper 0.4 --web-view 0.0.0.0:8765 --web-view-story-audio \
     --ext-events /tmp/desk-companion-ext.sock --ext-quiet 23:00-07:00 --ext-log $T/logs/ext-$(date +%m%d).log \
-    --radio-briefing --grokbot-digest --ask-mailcal \
+    --radio-briefing --grokbot-digest \
     --ext-night-mail-hold --listen-long-ms 45000 --memory-recall --memory-forget-voice --memory-reflect --memory-impression --memory-notes $T/obsidian/CompanionNotes/調べもの --mouth-voice-level \
     --evening-recap --evening-recap-at 21:30 --sleepy-hours 00:30-05:00 \
     --inbox $T/inbox --gap-stretch --task-ask --task-queue $T/task-queue --script-read \
+    --no-split-comma --tail-clean wave --tail-retry \
     --medicine --medicine-report-dir $T/task-report \
     --tone normal --tone-state $T/tone.txt \
     --music \
-    "${DARGS[@]}"
+    "${DARGS[@]}" "${CAMARGS[@]}"
 }
 
 bridge() {
@@ -97,6 +107,9 @@ task() {
 blemeter() {
   open -W -n $BLEAPP --stdout $T/logs/ble-meter-$(date +%m%d).log --stderr $T/logs/ble-meter-$(date +%m%d).log --args --config $BLECFG
 }
+roomcam() {
+  open -W -n $CAMAPP --stdout $T/logs/room-cam-$(date +%m%d).log --stderr $T/logs/room-cam-$(date +%m%d).log --args --sock $CAMSOCK
+}
 taskcal() {
   $T/app-target/release/task-cal --config $TCCFG >> $T/logs/task-cal-$(date +%m%d).log 2>&1
 }
@@ -114,7 +127,7 @@ discord() {
 # r110: 中身は裏で動かして wait で待つ（前に動かすと、TERM を受けても中身が終わるまで止まらない）。
 # TERM・INT を受けたら中身に TERM を送って、立て直さずに終わる
 label_of() {
-  case $1 in live) print companion;; bridge) print ha-bridge;; cal) print cal-bridge;; mail) print mail-bridge;; ticker) print ticker-bridge;; task) print task-runner;; taskcal) print task-cal;; blemeter) print ble-meter;; discord) print discord-bridge;; *) print -r -- $1;; esac
+  case $1 in live) print companion;; bridge) print ha-bridge;; cal) print cal-bridge;; mail) print mail-bridge;; ticker) print ticker-bridge;; task) print task-runner;; taskcal) print task-cal;; blemeter) print ble-meter;; roomcam) print room-cam;; discord) print discord-bridge;; *) print -r -- $1;; esac
 }
 # 知らせ。文は決めた言葉と名前・回数だけ（ログの中身・秘密は入れない）。待たない（裏で動かして放す）
 #   DC_CRASH_NOTIFY=0 で macOS の通知を出さない（既定は出す）。DC_CRASH_HOOK にコマンドがあれば
@@ -139,7 +152,7 @@ crash_notify() {
 pattern_of() {
   case $1 in live) print -r -- "^$EXE";; bridge) print -r -- "^$T/app-target/release/ha-bridge";; cal) print -r -- "^$T/app-target/release/cal-bridge";;
     mail) print -r -- "^$T/app-target/release/mail-bridge";; ticker) print -r -- "^$T/app-target/release/ticker-bridge";;
-    task) print -r -- "^$T/app-target/release/task-runner";; taskcal) print -r -- "^$T/app-target/release/task-cal";; blemeter) print -r -- "^$BLEEXE";; discord) print -r -- "^$DBIN";; esac
+    task) print -r -- "^$T/app-target/release/task-runner";; taskcal) print -r -- "^$T/app-target/release/task-cal";; blemeter) print -r -- "^$BLEEXE";; roomcam) print -r -- "^$CAMEXE";; discord) print -r -- "^$DBIN";; esac
 }
 # r172: 立て直しの輪（keep）は名前ごとに 1 つだけ。$T/autostart/keep-<名前>.lock（mkdir で取る）に自分の pid を置く。
 #   前の run-all.sh が残っていても、生きている輪がある名前は二重に立てない（2026-11-20 08:21、ha-bridge だけ残っていた件）
@@ -304,6 +317,7 @@ stop_procs() {
   stop_one "^$T/app-target/release/task-runner" TERM 5
   stop_one "^$T/app-target/release/task-cal" TERM 5
   stop_one "^$BLEEXE" TERM 5
+  stop_one "^$CAMEXE" TERM 5
   stop_one "^$DBIN" TERM 5
 }
 stop_all() {
@@ -375,6 +389,10 @@ if (( TASKCAL )); then
 fi
 if (( BLEMETER )); then
   keep blemeter &
+  KEEP_PIDS+=($!)
+fi
+if (( ROOMCAM )); then
+  keep roomcam &
   KEEP_PIDS+=($!)
 fi
 if (( DISCORD )); then

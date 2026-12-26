@@ -83,6 +83,8 @@ pub struct ConvHistory {
     pub(super) pairs: std::collections::VecDeque<(String, String, u64)>,
     /// 最後に返事を頼んだ（聞いた文, 送った相手の文）。先回りで頼んだものも
     pub(super) sent: Option<(String, String)>,
+    /// 声の「それメモしといて」向けに、内部ブロックを除いた直近の (聞いた文, 返事, 時刻) を 1 組だけ持つ
+    pub(super) last_raw: Option<(String, String, u64)>,
 }
 
 impl ConvHistory {
@@ -107,6 +109,9 @@ impl ConvHistory {
             Some((h, u)) if h == heard => u,
             _ => crate::llm::user_message(heard),
         };
+        if !heard.starts_with("（相手は話していない。") && !heard.trim().is_empty() {
+            self.last_raw = Some((heard.to_string(), reply.to_string(), now));
+        }
         self.pairs.push_back((user, reply.to_string(), now));
         if self.pairs.len() > max.max(1) {
             let keep = max.max(1) / 2;
@@ -114,6 +119,14 @@ impl ConvHistory {
                 self.pairs.pop_front();
             }
         }
+    }
+
+    /// 直近のやり取り（記憶ブロックを含まない生の文。`SESSION_GAP_MS` 内のみ）。
+    pub fn last_raw_pair(&self, now: u64) -> Option<(&str, &str)> {
+        self.last_raw
+            .as_ref()
+            .filter(|(_, _, at)| now.saturating_sub(*at) <= SESSION_GAP_MS)
+            .map(|(h, r, _)| (h.as_str(), r.as_str()))
     }
 
     /// r110: ルナから話した知らせ（メール・予定・朝の一言・ラジオ）を、前のやり取りに短く足す。
@@ -135,6 +148,7 @@ impl ConvHistory {
     pub fn forget_last(&mut self) {
         self.pairs.pop_back();
         self.sent = None;
+        self.last_raw = None;
     }
 
     pub fn forget_pair(&mut self, heard: &str, reply: &str) {
@@ -270,6 +284,55 @@ pub(super) fn diary_step(
     Some(text)
 }
 
+/// 調べもの結果のメモ保存対象として有効な経過時間（15 分）。
+pub const SAVE_DELEGATE_TTL_MS: u64 = 15 * 60_000;
+
+/// 声の「それメモしといて」（`--memory-notes` があるときだけ）。
+/// 直近の調べもの結果（出典つき）があれば優先して保存し、無ければ直前の会話のやり取りを保存する。
+pub(super) fn save_note_step(
+    mem: Option<&mut crate::memory::Memory>,
+    last_dg: Option<&(String, String, u64)>,
+    conv_hist: &ConvHistory,
+    heard: &str,
+    now: u64,
+    log: &mut Logger,
+) -> Option<String> {
+    if !crate::memory::notes::is_save_request(heard) {
+        return None;
+    }
+    let m = mem.filter(|m| m.has_notes())?;
+    let subject = crate::memory::notes::extract_save_subject(heard);
+    let fresh_dg = last_dg.filter(|(_, res, at)| {
+        !res.trim().is_empty() && now.saturating_sub(*at) <= SAVE_DELEGATE_TTL_MS
+    });
+    let (who, title_hint, req, ans) = if let Some((q, res, _)) = fresh_dg {
+        (
+            "調べもの",
+            subject.as_deref().unwrap_or(q.as_str()).to_string(),
+            q.clone(),
+            res.clone(),
+        )
+    } else if let Some((h, r)) = conv_hist.last_raw_pair(now) {
+        (
+            "会話メモ",
+            subject.as_deref().unwrap_or(h).to_string(),
+            h.to_string(),
+            r.to_string(),
+        )
+    } else if let Some(sub) = subject {
+        ("会話メモ", sub.clone(), sub, heard.trim().to_string())
+    } else {
+        return Some("まだ直前の話がないみたい。何をメモするか一緒に言ってね。".to_string());
+    };
+    let mut notes = Vec::new();
+    let res = m.save_voice_note(&title_hint, who, &req, &ans, &mut notes)?;
+    notes.into_iter().for_each(|n| log.line(n));
+    match res {
+        Ok(title) => Some(format!("「{title}」でメモに残しておいたよ。")),
+        Err(_) => Some("ごめん、今はメモを書き込めなかったみたい。".to_string()),
+    }
+}
+
 /// r158: Claude / Gemini への作業の頼み（`--task-ask` のときだけ）。聞き返し・答え・札を書くのはこの中。
 /// この機能が答えるなら（返事の文, 答えを呼びかけなしで聞くか）を返す。記録には頼みの文を書かない
 pub(super) fn task_ask_step(
@@ -401,5 +464,76 @@ mod notice_history_tests {
         assert_eq!(notice_label("ha", "morning"), Some("朝のあいさつ"));
         assert_eq!(notice_label("ha", "seat"), None);
         assert_eq!(notice_label("ha", "dark"), None);
+    }
+
+    #[test]
+    fn save_note_step_saves_delegate_or_last_turn_when_notes_enabled() {
+        let dir = std::env::temp_dir().join(format!("dc-save-note-step-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mem_dir = dir.join("mem");
+        let notes_dir = dir.join("notes");
+        let mut init_notes = Vec::new();
+        let mut mem = crate::memory::Memory::open(
+            &mem_dir,
+            None,
+            9 * 3600,
+            Some("2026-12-02".into()),
+            false,
+            &mut init_notes,
+        )
+        .unwrap();
+        let mut log = Logger::new(None, std::time::Instant::now());
+        let mut h = ConvHistory::default();
+        h.push("販路の相談", "直売所から試してみよう。", 1_000, 10);
+
+        // --memory-notes 未設定なら横取りしない
+        assert_eq!(
+            save_note_step(Some(&mut mem), None, &h, "それメモしといて", 2_000, &mut log),
+            None
+        );
+
+        mem.set_notes(&notes_dir, &mut init_notes);
+        // 調べもの結果があれば優先して保存
+        let dg = (
+            "就農準備資金".to_string(),
+            "年間150万円。\n出典: maff.go.jp".to_string(),
+            1_500u64,
+        );
+        let r1 = save_note_step(
+            Some(&mut mem),
+            Some(&dg),
+            &h,
+            "それメモしといて",
+            2_000,
+            &mut log,
+        )
+        .unwrap();
+        assert!(r1.contains("就農準備資金"), "{r1}");
+
+        // 調べものが期限切れなら直前の会話を保存
+        let r2 = save_note_step(
+            Some(&mut mem),
+            Some(&dg),
+            &h,
+            "今の話メモしておいて",
+            2_000 + SAVE_DELEGATE_TTL_MS + 1,
+            &mut log,
+        )
+        .unwrap();
+        // 直前会話の時刻も SESSION_GAP_MS を過ぎているので話がない扱いになる
+        assert!(r2.contains("直前の話がない"), "{r2}");
+
+        h.push("販路の相談", "直売所から試してみよう。", 10_000, 10);
+        let r3 = save_note_step(
+            Some(&mut mem),
+            None,
+            &h,
+            "今の話メモしておいて",
+            12_000,
+            &mut log,
+        )
+        .unwrap();
+        assert!(r3.contains("販路の相談"), "{r3}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

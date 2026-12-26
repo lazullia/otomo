@@ -296,7 +296,8 @@ pub(super) fn med_voice(
 ) -> Option<(crate::medicine::Intent, String)> {
     let (h, m) = (heard?, live?.medicine.as_mut()?);
     let t = m.clock.now();
-    let (i, text) = m.answer(h, t)?;
+    let (i, text, notes) = m.answer_with_notes(h, t)?;
+    notes.into_iter().for_each(|n| log.line(n));
     log.line(format!(
         "お薬: 声の答え（{}）に決めた文で答える（{}）",
         match i {

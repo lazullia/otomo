@@ -803,7 +803,7 @@ mod play_queue_tests {
     #[test]
     fn compact_shrinks_excess_capacity() {
         let mut buf = Vec::with_capacity(200_000);
-        buf.extend(std::iter::repeat(1.0f32).take(50_000));
+        buf.extend(std::iter::repeat_n(1.0f32, 50_000));
         let cap0 = buf.capacity();
         let mut origin = 0usize;
         compact_play_buf(&mut buf, origin, 50_000, 10_000, |o| origin = o);

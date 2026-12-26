@@ -279,6 +279,34 @@ def short_cap_seconds(text: str, per_mora: float = 0.20, base: float = 0.6, max_
     return base + per_mora * m
 
 
+def _pause_bonus_seconds(text: str) -> float:
+    """文の途中の区切り記号（読点・文中句点・三点リーダー）による自然な間の余裕（秒）。"""
+    import re
+
+    t = text.strip()
+    if not t:
+        return 0.0
+    commas = t.count("、") + t.count(",")
+    # 末尾の終止記号は除き、文中の文区切り（「。」「！」「？」）だけ数える
+    inner = t.rstrip("。！？!?…‥ ")
+    inner_ends = sum(1 for c in inner if c in "。！？!?")
+    ellipses = len(re.findall(r"[…‥]+", t))
+    return 0.18 * commas + 0.30 * inner_ends + 0.35 * ellipses
+
+
+def long_cap_seconds(text: str, per_mora: float = 0.20, base: float = 0.6) -> float | None:
+    """13 モーラ以上の会話文にも妥当な生成長の上限（秒）を返す。
+    Irodori LUNA の Duration Predictor が 15〜20 モーラ帯で 5.5〜6 秒と過大予測し、
+    余った 1.5〜2.5 秒のキャンバスにハルシネーション（「さんたぬあ」等）が出るのを防ぐ。
+    12 モーラ以下は short_cap_seconds と同じ値。"""
+    m = est_morae(text)
+    if m == 0:
+        return None
+    if m <= 12:
+        return base + per_mora * m
+    return round(base + per_mora * m + _pause_bonus_seconds(text), 3)
+
+
 def est_seconds(text: str, per_mora: float = 0.20, base: float = 0.6, max_morae: int = 12) -> float | None:
     """r18: 長さの予測（モデル）を飛ばすときの秒数。短い区切り（目安のモーラ数が max_morae 以下）だけ、短い文の上限
     （`short_cap_seconds`）と同じ式で決める。Mac の測定（2026-11-04）では、短い区切りの長さは予測を使っても

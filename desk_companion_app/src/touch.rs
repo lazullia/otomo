@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use desk_companion_proto::look::Emotion;
+use desk_companion_proto::look::{Emotion, LunaRestState};
 
 pub const HEAD_Y: f32 = 0.45;
 pub const HEAD_X: (f32, f32) = (0.15, 0.85);
@@ -37,6 +37,26 @@ pub const ANNOYED_LINES: &[&str] = &[
     "…しつこいんだけど。",
     "あのね、何回つつくの。",
     "…もう、しつこい。怒るよ。",
+];
+pub const SLEEP_PAT_LINES: &[&str] = &[
+    "…ん、なに。ちょっと目を閉じてただけ。",
+    "…寝てないってば。",
+];
+pub const SLEEP_POKE_LINES: &[&str] = &[
+    "…っ、起こさないでよ。寝てないけど。",
+    "…なに、急に。起きてるよ。",
+];
+pub const PLAY_PAT_LINES: &[&str] = &[
+    "ちょ、今手が離せないんだけど。",
+    "…別に遊んでたわけじゃないから。",
+];
+pub const PLAY_POKE_LINES: &[&str] = &[
+    "ちょっと、今いいところだったのに。",
+    "…なに、気が散るんだけど。",
+];
+pub const REST_PAT_LINES: &[&str] = &[
+    "しっ、静かに。やっと落ち着いたんだから。",
+    "…今、ひと息ついてるところなんだけど。",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,6 +167,14 @@ impl Stroke {
 
     pub fn started(&self) -> bool {
         self.start.is_some()
+    }
+
+    pub fn start_pos(&self) -> Option<(f32, f32)> {
+        self.start.map(|(x, y, _)| (x, y))
+    }
+
+    pub fn is_stroke(&self) -> bool {
+        self.started() && self.travel >= 0.04
     }
 
     pub fn turns(&self) -> u32 {
@@ -308,6 +336,43 @@ impl Touch {
             text,
             feeling: kind.feeling(),
         })
+    }
+
+    /// 居眠り・休憩・猫じゃらし遊び中に合わせた反応へ差し替える。
+    pub fn on_with_context(
+        &mut self,
+        g: Gesture,
+        now: u64,
+        rest: LunaRestState,
+        playing_cat: bool,
+    ) -> Option<Reaction> {
+        let mut r = self.on(g, now)?;
+        let idx = self.said.saturating_sub(1) as usize;
+        let pick = |lines: &'static [&'static str]| lines[idx % lines.len()];
+        match (playing_cat, rest, r.kind) {
+            (_, LunaRestState::Sleeping | LunaRestState::Dozing, Kind::Pat) => {
+                r.text = pick(SLEEP_PAT_LINES);
+                r.feeling = Emotion::Sleepy;
+            }
+            (_, LunaRestState::Sleeping | LunaRestState::Dozing, Kind::Poke) => {
+                r.text = pick(SLEEP_POKE_LINES);
+                r.feeling = Emotion::Sleepy;
+            }
+            (true, _, Kind::Pat) => {
+                r.text = pick(PLAY_PAT_LINES);
+                r.feeling = Emotion::Shy;
+            }
+            (true, _, Kind::Poke) => {
+                r.text = pick(PLAY_POKE_LINES);
+                r.feeling = Emotion::Surprised;
+            }
+            (false, LunaRestState::Resting, Kind::Pat) => {
+                r.text = pick(REST_PAT_LINES);
+                r.feeling = Emotion::Shy;
+            }
+            _ => {}
+        }
+        Some(r)
     }
 }
 
@@ -539,5 +604,21 @@ mod tests {
         assert_eq!(parse_points("").finish(), None);
         let many: String = (0..1_000).map(|i| format!("0.5,0.5,{i};")).collect();
         assert_eq!(parse_points(&many).finish(), None, "長すぎる押しはつつくではない");
+    }
+
+    #[test]
+    fn context_touch_reactions_for_sleep_play_and_rest() {
+        let mut t = Touch::new();
+        let r = t
+            .on_with_context(Gesture::Pat, 0, LunaRestState::Sleeping, false)
+            .unwrap();
+        assert_eq!(r.feeling, Emotion::Sleepy);
+        assert!(SLEEP_PAT_LINES.contains(&r.text));
+
+        let r = t
+            .on_with_context(Gesture::Pat, 5_000, LunaRestState::Awake, true)
+            .unwrap();
+        assert_eq!(r.feeling, Emotion::Shy);
+        assert!(PLAY_PAT_LINES.contains(&r.text));
     }
 }

@@ -3,6 +3,8 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+
+pub type EncodedPair = (Vec<u32>, Vec<u32>, Vec<u32>);
 #[cfg(shiori_mecab)]
 use unicode_normalization::UnicodeNormalization;
 
@@ -199,7 +201,7 @@ impl Tokenizer {
     }
 
     /// [CLS] left の末尾 [SEP] right の頭 [SEP]。最大 256。
-    pub fn encode_pair(&self, left: &str, right: &str) -> Result<(Vec<u32>, Vec<u32>, Vec<u32>), String> {
+    pub fn encode_pair(&self, left: &str, right: &str) -> Result<EncodedPair, String> {
         let half = (MAX_LEN - 3) / 2;
         let mut li = if left.is_empty() {
             Vec::new()
@@ -225,7 +227,7 @@ impl Tokenizer {
         ids.extend_from_slice(&ri);
         ids.push(SEP_ID);
         let mut tt = vec![0u32; li.len() + 2];
-        tt.extend(std::iter::repeat(1u32).take(ri.len() + 1));
+        tt.extend(std::iter::repeat_n(1u32, ri.len() + 1));
         let am = vec![1u32; ids.len()];
         Ok((ids, tt, am))
     }
