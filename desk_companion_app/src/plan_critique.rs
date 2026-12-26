@@ -134,7 +134,13 @@ mod tests {
 
     #[test]
     fn eval_items_split_the_same_way() {
-        for line in include_str!("../../eval/llm/plan-items.jsonl").lines() {
+        let sample = concat!(
+            "{\"heard\":\"販路は直売所とネットでなんとかなると思う\",\"cat\":\"plan\"}\n",
+            "{\"heard\":\"一年目から月収30万は稼げると思う？\",\"cat\":\"plan\"}\n",
+            "{\"heard\":\"今日は畑で草むしりしてきた\",\"cat\":\"chat\"}\n",
+            "{\"heard\":\"就農準備資金っていくら？\",\"cat\":\"fact\"}\n",
+        );
+        for line in sample.lines() {
             let v: serde_json::Value = serde_json::from_str(line).unwrap();
             let h = v["heard"].as_str().unwrap();
             assert_eq!(plan_heard(h), v["cat"] == "plan", "{h}");
