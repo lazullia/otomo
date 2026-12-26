@@ -15,7 +15,8 @@ use crate::config::{boolean, int, only};
 use crate::scan::{Counts, Found};
 use serde_json::Value;
 use std::io::{Read, Write};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Transport {
@@ -317,10 +318,77 @@ pub struct CurlErr {
     pub code: i32,
 }
 
+/// 子プロセスを待つ上限に足す余裕（秒）。curl / python 自身の時間切れより少し長くして回収する
+const CHILD_TIMEOUT_MARGIN_SECS: u64 = 10;
+
+fn child_limit(c: &ImapCfg) -> u64 {
+    (c.max_per_poll as u64 + 2) * (c.fetch_max_bytes as u64 + 4096) + 1024 * 1024
+}
+
+fn child_timeout(c: &ImapCfg) -> Duration {
+    Duration::from_secs(u64::from(c.max_time) + CHILD_TIMEOUT_MARGIN_SECS)
+}
+
+/// 子プロセスへ標準入力を渡し、標準出力を上限まで読みつつ時間上限付きで待つ。
+/// 書き込み・読み込みは別スレッドで行い、詰まらないようにする。時間切れなら kill して回収し 28（timeout）を返す
+fn run_child(
+    mut ch: Child,
+    input: Vec<u8>,
+    limit: u64,
+    timeout: Duration,
+) -> Result<Vec<u8>, CurlErr> {
+    if let Some(mut i) = ch.stdin.take() {
+        std::thread::spawn(move || {
+            let _ = i.write_all(&input);
+        });
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    if let Some(o) = ch.stdout.take() {
+        std::thread::spawn(move || {
+            let mut out = Vec::new();
+            let _ = o.take(limit).read_to_end(&mut out);
+            let _ = tx.send(out);
+        });
+    } else {
+        let _ = tx.send(Vec::new());
+    }
+    let started = Instant::now();
+    let st = loop {
+        match ch.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                let Some(rem) = timeout.checked_sub(started.elapsed()) else {
+                    let _ = ch.kill();
+                    let _ = ch.wait();
+                    return Err(CurlErr { code: 28 });
+                };
+                if rem.is_zero() {
+                    let _ = ch.kill();
+                    let _ = ch.wait();
+                    return Err(CurlErr { code: 28 });
+                }
+                std::thread::sleep(rem.min(Duration::from_millis(20)));
+            }
+            Err(_) => {
+                let _ = ch.kill();
+                let _ = ch.wait();
+                return Err(CurlErr { code: -1 });
+            }
+        }
+    };
+    match st.code() {
+        Some(0) => rx
+            .recv_timeout(Duration::from_secs(2))
+            .map_err(|_| CurlErr { code: 28 }),
+        Some(n) => Err(CurlErr { code: n }),
+        None => Err(CurlErr { code: -2 }),
+    }
+}
+
 /// curl を呼ぶ。argv は `-q -K -` だけ。標準エラーは捨てる。標準出力は上限まで読む
 pub fn run_curl(c: &ImapCfg, password: &str, cmds: &[Cmd]) -> Result<Vec<u8>, CurlErr> {
     let conf = curl_config(c, password, cmds);
-    let mut ch = Command::new(&c.curl_path)
+    let ch = Command::new(&c.curl_path)
         .args(["-q", "-K", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -328,20 +396,7 @@ pub fn run_curl(c: &ImapCfg, password: &str, cmds: &[Cmd]) -> Result<Vec<u8>, Cu
         .env_remove("CURL_HOME")
         .spawn()
         .map_err(|_| CurlErr { code: -1 })?;
-    if let Some(mut i) = ch.stdin.take() {
-        let _ = i.write_all(conf.as_bytes());
-    }
-    let limit = (c.max_per_poll as u64 + 2) * (c.fetch_max_bytes as u64 + 4096) + 1024 * 1024;
-    let mut out = Vec::new();
-    if let Some(o) = ch.stdout.take() {
-        let _ = o.take(limit).read_to_end(&mut out);
-    }
-    let st = ch.wait().map_err(|_| CurlErr { code: -1 })?;
-    match st.code() {
-        Some(0) => Ok(out),
-        Some(n) => Err(CurlErr { code: n }),
-        None => Err(CurlErr { code: -2 }),
-    }
+    run_child(ch, conf.into_bytes(), child_limit(c), child_timeout(c))
 }
 
 /// 2026-11-11: python の取り口へ標準入力で渡す JSON（コマンドは許可のリストを通したもの）
@@ -363,7 +418,7 @@ pub fn python_request(c: &ImapCfg, password: &str, cmds: &[Cmd]) -> String {
 /// 標準エラーは捨てる。標準出力は上限まで読む。終わりのコードは curl の番号に寄せてある
 pub fn run_python(c: &ImapCfg, password: &str, cmds: &[Cmd]) -> Result<Vec<u8>, CurlErr> {
     let req = python_request(c, password, cmds);
-    let mut ch = Command::new(&c.python_path)
+    let ch = Command::new(&c.python_path)
         .args(["-I", "-c", HELPER_PY])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -372,20 +427,7 @@ pub fn run_python(c: &ImapCfg, password: &str, cmds: &[Cmd]) -> Result<Vec<u8>, 
         .env_remove("PYTHONSTARTUP")
         .spawn()
         .map_err(|_| CurlErr { code: -1 })?;
-    if let Some(mut i) = ch.stdin.take() {
-        let _ = i.write_all(req.as_bytes());
-    }
-    let limit = (c.max_per_poll as u64 + 2) * (c.fetch_max_bytes as u64 + 4096) + 1024 * 1024;
-    let mut out = Vec::new();
-    if let Some(o) = ch.stdout.take() {
-        let _ = o.take(limit).read_to_end(&mut out);
-    }
-    let st = ch.wait().map_err(|_| CurlErr { code: -1 })?;
-    match st.code() {
-        Some(0) => Ok(out),
-        Some(n) => Err(CurlErr { code: n }),
-        None => Err(CurlErr { code: -2 }),
-    }
+    run_child(ch, req.into_bytes(), child_limit(c), child_timeout(c))
 }
 
 fn bracket_num(out: &str, key: &str) -> Option<u64> {
@@ -1041,5 +1083,78 @@ mod tests {
         assert_eq!(load_state(d.to_str().unwrap(), &k), StateLoad::Broken);
         assert!(save_state(d.join("sub").to_str().unwrap(), &k, 1, 1).is_err());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn child_timeout_kills_hanging_process_and_returns_28() {
+        let c = cfg();
+        assert_eq!(
+            child_timeout(&c),
+            Duration::from_secs(u64::from(c.max_time) + CHILD_TIMEOUT_MARGIN_SECS)
+        );
+        let ch = Command::new("/bin/sh")
+            .args(["-c", "sleep 30"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let t0 = Instant::now();
+        let r = run_child(ch, b"hello".to_vec(), 1024, Duration::from_millis(200));
+        assert_eq!(r, Err(CurlErr { code: 28 }));
+        assert_eq!(reason(28), "timeout");
+        assert!(t0.elapsed() < Duration::from_secs(3), "{:?}", t0.elapsed());
+    }
+
+    #[test]
+    fn child_io_does_not_deadlock_on_large_pipes_and_respects_limit() {
+        // 標準入力を読まずに止まる子へ大きな入力を渡しても書き込みで詰まらず時間切れで戻れる
+        let ch = Command::new("/bin/sh")
+            .args(["-c", "sleep 30"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let big = vec![b'x'; 512 * 1024];
+        let t0 = Instant::now();
+        let r = run_child(ch, big, 1024, Duration::from_millis(200));
+        assert_eq!(r, Err(CurlErr { code: 28 }));
+        assert!(t0.elapsed() < Duration::from_secs(3), "{:?}", t0.elapsed());
+
+        // パイプ容量を超える標準入力・標準出力の同時やり取りでも詰まらず全量取れる
+        let ch = Command::new("/bin/cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let payload = vec![b'a'; 256 * 1024];
+        let got = run_child(ch, payload.clone(), 512 * 1024, Duration::from_secs(5)).unwrap();
+        assert_eq!(got, payload);
+
+        // 標準出力の上限を超えた分は切る
+        let ch = Command::new("/bin/sh")
+            .args(["-c", "printf 0123456789abcdef"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let got = run_child(ch, Vec::new(), 10, Duration::from_secs(5)).unwrap();
+        assert_eq!(got, b"0123456789");
+
+        // 0 以外の終了コードはそのまま返す
+        let ch = Command::new("/bin/sh")
+            .args(["-c", "exit 67"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        assert_eq!(
+            run_child(ch, Vec::new(), 1024, Duration::from_secs(5)),
+            Err(CurlErr { code: 67 })
+        );
     }
 }

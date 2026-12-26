@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import struct
 import sys
 import threading
@@ -203,14 +204,19 @@ def said(text: str) -> str:
     return f"chars={len(text)}"
 
 
-def duration_args(text: str, short_cap: bool, est: bool) -> dict:
-    """長さの指定。est なら字から見積もった秒数（長さの予測を飛ばす）。そうでなければ短い文の上限だけ（r16）。"""
+def duration_args(text: str, short_cap: bool, est: bool, long_cap: bool = False) -> dict:
+    """長さの指定。est なら字から見積もった秒数（長さの予測を飛ばす）。そうでなければ上限だけ（r16・末尾対策の long_cap）。"""
     import ref_audio
 
     pad = float(os.environ.get("IRODORI_SHORT_PAD_MS", "0") or 0) / 1000.0  # r25: companion の --short-pad
     if est and (sec := ref_audio.est_seconds(text)):
         return {"seconds": sec + pad}
-    cap = ref_audio.short_cap_seconds(text) if short_cap else None
+    if long_cap:
+        cap = ref_audio.long_cap_seconds(text)
+    elif short_cap:
+        cap = ref_audio.short_cap_seconds(text)
+    else:
+        cap = None
     scale = float(os.environ.get("IRODORI_DURATION_SCALE", "1") or 1)  # r25: companion の --duration-scale（予測の長さに掛ける）
     d = {"max_seconds": cap + pad} if cap else {}
     if scale != 1.0:
@@ -224,6 +230,46 @@ def end_bang(text: str) -> str:
     if t and t[-1] in "。、":
         return t[:-1] + "！"
     return text
+
+
+_SENT_GAP_SPLIT_RE = re.compile(r"[^。？！?!]+[。？！?!]+[」』）\)\"']*")
+
+
+def split_sentences_for_gap(text: str) -> list[str]:
+    """#65: 文の途中に「。」「？」「！」がある文を文ごとに分ける。1文だけのときは元の文のまま [text] を返す。"""
+    s = text.strip()
+    if not s:
+        return []
+    parts: list[str] = []
+    pos = 0
+    for m in _SENT_GAP_SPLIT_RE.finditer(s):
+        seg = m.group(0).strip()
+        if seg:
+            parts.append(seg)
+        pos = m.end()
+    rem = s[pos:].strip()
+    if rem:
+        if parts and all(ch in "」』）)\"'。？！?!、…・ " for ch in rem):
+            parts[-1] += rem
+        else:
+            parts.append(rem)
+    return parts if len(parts) > 1 else [s]
+
+
+def concat_with_gap(chunks: list, rate: int, gap_ms: int):
+    """#65: 文ごとの波形を gap_ms の無音を挟んでつなぐ。1本だけのときはそのまま返す（オフ時とビット単位で同一）。"""
+    if len(chunks) <= 1 or gap_ms <= 0:
+        return chunks[0] if chunks else torch.zeros(0, dtype=torch.float32)
+    gap_n = int(round(int(rate) * int(gap_ms) / 1000.0))
+    if gap_n <= 0:
+        return torch.cat(chunks, dim=0)
+    out = []
+    silence = torch.zeros(gap_n, dtype=chunks[0].dtype)
+    for i, c in enumerate(chunks):
+        if i > 0:
+            out.append(silence)
+        out.append(c)
+    return torch.cat(out, dim=0)
 
 
 def tail_cut(audio, rate: int, thr_db: float = -30.0) -> bool:
@@ -307,6 +353,16 @@ def apply_speed_patch(runtime, path: str, opts: dict) -> dict:
     return info
 
 
+def tail_clean_mode_from_env() -> str:
+    """末尾の「言葉にならない言葉」対策のモード: off（既定）・wave（波形のみ）・asr（怪しい時だけ Haas 時刻カット）・asr-always（毎回 Haas 時刻カット）。"""
+    v = os.environ.get("IRODORI_TAIL_CLEAN", "").strip().lower()
+    if v in ("", "0", "off"):
+        return "off"
+    if v in ("wave", "asr", "asr-always"):
+        return v
+    raise ValueError(f"IRODORI_TAIL_CLEAN must be off, wave, asr, or asr-always, got {v!r}")
+
+
 def voice_tag(ckpt, mode, drop_caption, seed_override) -> str:
     """r105: 前もって作った声の指紋。モデル・参照の声（ファイルの名前・大きさ・時刻）・声に渡す文の変え方が同じときだけ同じになる"""
     import hashlib
@@ -328,12 +384,26 @@ def voice_tag(ckpt, mode, drop_caption, seed_override) -> str:
     parts = [ckpt, mode, drop_caption, seed_override, refs, [os.environ.get(k, "") for k in keys]]
     # r165: speed_patch・段数を替えたときだけ指紋に足す（空なら今までと同じ指紋。取っておいた声はそのまま使える）
     extra = {k: os.environ.get(k, "").strip() for k in ("IRODORI_SPEED_PATCH", "IRODORI_DEFAULT_NUM_STEPS")}
-    if any(extra.values()):
+    tc = os.environ.get("IRODORI_TAIL_CLEAN", "").strip().lower()
+    tr = os.environ.get("IRODORI_TAIL_RETRY", "").strip()
+    re_path = os.environ.get("IRODORI_REF_EMBED", "").strip()
+    if any(extra.values()) or tc not in ("", "0", "off") or tr == "1" or re_path:
         if extra["IRODORI_SPEED_PATCH"]:
             extra["IRODORI_SPEED_RECIPE"] = speed_recipe_from_env()[0]
             dtype = codec_dtype_from_env()
             if dtype is not None:
                 extra["IRODORI_CODEC_DTYPE"] = dtype
+        if tc not in ("", "0", "off"):
+            extra["IRODORI_TAIL_CLEAN"] = tc
+        if tr == "1":
+            extra["IRODORI_TAIL_RETRY"] = "1"
+        if re_path:
+            real_re = os.path.realpath(re_path)
+            try:
+                st = os.stat(re_path)
+                extra["IRODORI_REF_EMBED"] = [real_re, st.st_size, int(st.st_mtime)]
+            except OSError:
+                extra["IRODORI_REF_EMBED"] = real_re
         parts.append(extra)
     src = json.dumps(parts, ensure_ascii=False, default=str)
     return hashlib.sha256(src.encode()).hexdigest()[:16]
@@ -342,6 +412,8 @@ def voice_tag(ckpt, mode, drop_caption, seed_override) -> str:
 def main() -> int:
     bang_on_cut = os.environ.get("IRODORI_END_BANG_ON_CUT", "0").strip() == "1"
     end_bang_on = os.environ.get("IRODORI_END_BANG", "0").strip() == "1"
+    tail_clean_mode = tail_clean_mode_from_env()
+    tail_retry_on = os.environ.get("IRODORI_TAIL_RETRY", "0").strip() == "1"
     ckpt = os.environ.get("IRODORI_CHECKPOINT", "Aratako/Irodori-TTS-v4.1-Small-MF")
     device = os.environ.get("IRODORI_DEVICE", "cpu")
     codec_device = os.environ.get("IRODORI_CODEC_DEVICE", device)
@@ -380,6 +452,10 @@ def main() -> int:
     seed_env = os.environ.get("IRODORI_SEED", "").strip().lower()
     seed_override = None if seed_env in ("", "0") else ("none" if seed_env == "none" else int(seed_env))
     ref = None
+    ref_embed_path = os.environ.get("IRODORI_REF_EMBED", "").strip() or None
+    if ref_embed_path and not os.path.isfile(ref_embed_path):
+        log(f"ref embed not found: {ref_embed_path!r}; falling back to normal reference mode")
+        ref_embed_path = None
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import ref_audio
 
@@ -389,7 +465,22 @@ def main() -> int:
     mode = ref_mode_from_env()
     ref_wave = None  # 話者の近さの確かめ（IRODORI_SPK_CHECK=1）に使う参照の声（メモリの中だけ）
     short_cap = False
-    if mode == "sample":
+    if ref_embed_path is not None:
+        short_cap = os.environ.get("IRODORI_SHORT_CAP", "1").strip() != "0"
+        log(f"speaker inversion embed ready: {os.path.basename(ref_embed_path)} short_cap={short_cap}" + (" caption off" if drop_caption else ""))
+        # 話者近さチェック（IRODORI_SPK_CHECK=1）用に参照波形があれば読む（生成自体は ref_embed を使う）
+        if os.environ.get("IRODORI_SPK_CHECK") == "1":
+            try:
+                y, _ = ref_audio.build_reference(
+                    ref_items_from_env(),
+                    max_seconds=float(os.environ.get("IRODORI_REF_MAX_SECONDS", ref_audio.MAX_SECONDS)),
+                    trim=os.environ.get("IRODORI_REF_TRIM", "1").strip() != "0",
+                    log=log,
+                )
+                ref_wave = y
+            except Exception:  # noqa: BLE001
+                ref_wave = None
+    elif mode == "sample":
         t_ref = time.perf_counter()
         items = ref_items_from_env()
         try:
@@ -415,7 +506,7 @@ def main() -> int:
                 f"in {(time.perf_counter() - t_ref) * 1000:.0f} ms short_cap={short_cap}" + (" caption off" if drop_caption else "")
             )
             del y
-    if mode == "self":
+    if ref_embed_path is None and mode == "self":
         t_self = time.perf_counter()
         parts = []
         sr = 48000
@@ -437,7 +528,7 @@ def main() -> int:
             f"self reference ready ({lat.shape[1]} latent steps, {secs:.2f} s, from caption-only seed-0 voice, "
             f"caption={(default_caption or None)!r}, in memory) in {(time.perf_counter() - t_self) * 1000:.0f} ms"
         )
-    elif mode == "none":
+    elif ref_embed_path is None and mode == "none":
         log("reference off (IRODORI_REF_MODE=none): no reference, caption only")
     spk = None
     if os.environ.get("IRODORI_SPK_CHECK") == "1" and ref_wave is not None:
@@ -455,6 +546,7 @@ def main() -> int:
         return 1
     import melt_pick  # r26
     import asr_pick  # r101
+    import tail_clean
 
     # r105: 前もって作った声の置き場（IRODORI_PREPARED_DIR があればファイルにも）。声の作り方が変わったら合わないので、指紋を付ける
     prepared = asr_pick.Prepared(dir=os.environ.get("IRODORI_PREPARED_DIR", "").strip() or None, tag=voice_tag(ckpt, mode, drop_caption, seed_override), log=log)
@@ -466,6 +558,37 @@ def main() -> int:
     melt_thr = float(os.environ.get("IRODORI_MELT_THR", "0.324") or 0.324)
     if (melt_k > 1 or melt_retry) and spk is None:
         log("melt pick off: speaker check unavailable (IRODORI_SPK_CHECK=1 と参照の声が要る)")
+    long_cap_env = os.environ.get("IRODORI_LONG_CAP", "").strip()
+    long_cap = (long_cap_env == "1") or (long_cap_env != "0" and tail_clean_mode != "off")
+    try:
+        sent_gap_ms = max(0, int(os.environ.get("IRODORI_SENT_GAP_MS", "0") or 0))
+    except ValueError:
+        sent_gap_ms = 0
+    if tail_clean_mode != "off" or tail_retry_on or long_cap:
+        log(f"tail clean: mode={tail_clean_mode} retry={tail_retry_on} long_cap={long_cap}")
+    if sent_gap_ms > 0:
+        log(f"sent gap: {sent_gap_ms} ms (splits multi-sentence inputs at 。/？/！)")
+
+    def apply_tail_clean(audio_t, rate: int, orig_text: str, *, haas_override=None):
+        """末尾の「言葉にならない言葉」を波形（＋設定に応じて Haas トークン時刻）で切除する。"""
+        if tail_clean_mode == "off":
+            return audio_t, {"trimmed": False, "trimmed_ms": 0, "still_cut": tail_cut(audio_t, rate), "suspect": False}, None
+        cleaned, cinfo = tail_clean.clean_tail(audio_t.numpy(), rate, orig_text)
+        ainfo = None
+        want_asr = tail_clean_mode == "asr-always" or (tail_clean_mode == "asr" and cinfo["suspect"])
+        if want_asr:
+            h = haas_override if haas_override is not None else asr_pick.get(log)
+            if h is not None:
+                try:
+                    _, toks = h.transcribe_tokens(cleaned, rate)
+                    cleaned, ainfo = tail_clean.asr_trim_tail(
+                        cleaned, rate, orig_text, toks, key_fn=asr_pick.key_for
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    log(f"tail clean asr failed: {exc!r}")
+        cinfo["still_cut"] = tail_clean.tail_is_cut(cleaned, rate)
+        return torch.from_numpy(cleaned), cinfo, ainfo
+
     count = 0
     trim = MpsTrim()
     for line in sys.stdin:
@@ -476,7 +599,7 @@ def main() -> int:
             req = json.loads(line)
             text = str(req["text"])
             caption = req.get("caption", default_caption) or None
-            if drop_caption and ref is not None:
+            if drop_caption and (ref is not None or ref_embed_path is not None):
                 caption = None
             t1 = time.perf_counter()
             seed = None if seed_override == "none" else (seed_override if seed_override is not None else req.get("seed", 0))
@@ -491,11 +614,12 @@ def main() -> int:
                     SamplingRequest(
                         text=text,
                         caption=caption,
-                        no_ref=ref is None,
-                        ref_latent=ref,
+                        no_ref=(ref is None and ref_embed_path is None),
+                        ref_latent=None if ref_embed_path is not None else ref,
+                        ref_embed=ref_embed_path,
                         seed=sd,
                         num_steps=req_num_steps(req, default_steps),
-                        **duration_args(text, short_cap, bool(req.get("est_duration"))),
+                        **duration_args(text, short_cap, bool(req.get("est_duration")), long_cap=long_cap),
                     ),
                     log_fn=None,
                 )
@@ -503,6 +627,9 @@ def main() -> int:
 
             ping = req.get("num_steps") == 1
             picked = None
+            cur_seed = seed
+            sent_parts = split_sentences_for_gap(text) if (sent_gap_ms > 0 and not ping and not req.get("prerender")) else [text]
+            use_sent_gap = len(sent_parts) > 1
             # r101: 前もって作る頼み（空いた時間）。1 つの seed で作り、聞き取りの違いを数えて、良ければ取っておく。返事は 0 標本
             if req.get("prerender"):
                 haas = asr_pick.get(log)
@@ -511,6 +638,8 @@ def main() -> int:
                     out.flush()
                     continue
                 res, audio = gen(seed)
+                if tail_clean_mode != "off":
+                    audio, _, _ = apply_tail_clean(audio, int(res.sample_rate), text, haas_override=haas)
                 d = asr_pick.score(text, haas.transcribe(audio.numpy(), res.sample_rate))
                 pcm = (audio * 32767.0).round().to(torch.int16).numpy().tobytes()
                 kept = prepared.offer(caption, text, pcm, int(res.sample_rate), d, seed)
@@ -541,6 +670,7 @@ def main() -> int:
                     gen, text, [base + i for i in range(asr_k)],
                     lambda c: c[0].sample_rate, lambda c: c[1].numpy(), haas,
                 )
+                cur_seed = chosen
                 log(f"asr pick: tries {tries}, chosen seed +{chosen - base}, diff {sc} (first {first}) in {(time.perf_counter() - t1) * 1000:.0f} ms {said(text)}")
             elif spk is not None and (melt_k > 1 or melt_retry) and melt_pick.applies(len(text), melt_max, ping):
                 seeds = melt_pick.seeds_for(int(seed or 0), melt_k, melt_retry)
@@ -548,9 +678,60 @@ def main() -> int:
                     gen, lambda c: spk.cos(c[1].numpy(), c[0].sample_rate), seeds, melt_retry, melt_thr
                 )
                 picked = sc
+                cur_seed = chosen
                 log(f"melt pick: tries {tries}, chosen seed +{chosen - int(seed or 0)}, cos {sc:.3f} (first {first:.3f}) in {(time.perf_counter() - t1) * 1000:.0f} ms {said(text)}")
+            elif use_sent_gap:
+                # #65: IRODORI_SENT_GAP_MS > 0 のとき、文ごとに分けて生成＋末尾掃除して無音 gap を挟む
+                part_audios = []
+                res = None
+                for part_txt in sent_parts:
+                    p_tts = melt_pick.swap_punct(part_txt, melt_max) if melt_punct else part_txt
+                    if end_bang_on:
+                        p_tts = end_bang(p_tts)
+                    p_res, p_audio = gen(seed, text=p_tts)
+                    if tail_clean_mode != "off":
+                        p_audio, _, _ = apply_tail_clean(p_audio, int(p_res.sample_rate), part_txt)
+                    part_audios.append(p_audio)
+                    res = p_res
+                audio = concat_with_gap(part_audios, int(res.sample_rate), sent_gap_ms)
+                log(f"sent gap: {len(sent_parts)} parts + {sent_gap_ms} ms silence {said(text)}")
             else:
                 res, audio = gen(seed)
+            # 末尾の「言葉にならない言葉」クリーンアップ（波形＋設定に応じて Haas トークン時刻）
+            cinfo = {"trimmed": False, "trimmed_ms": 0, "still_cut": False, "suspect": False}
+            ainfo = None
+            if not ping and not use_sent_gap and (tail_clean_mode != "off" or tail_retry_on):
+                t_tc = time.perf_counter()
+                audio, cinfo, ainfo = apply_tail_clean(audio, int(res.sample_rate), text)
+                if cinfo["trimmed"] or (ainfo and ainfo["trimmed"]):
+                    picked = None
+                    log(
+                        f"tail clean: wave=-{cinfo['trimmed_ms']}ms(isl={cinfo.get('islands_dropped', 0)},"
+                        f"mur={int(bool(cinfo.get('murmur_trimmed')))}) "
+                        f"asr=-{(ainfo or {}).get('cut_ms', 0)}ms({(ainfo or {}).get('reason', 'none')}) "
+                        f"still_cut={cinfo['still_cut']} in {(time.perf_counter() - t_tc) * 1000:.0f} ms {said(text)}"
+                    )
+            # 語尾が急断したまま／ASR で語尾欠けのときは、語調を変えずに別 seed で 1 度だけ作り直して良い方を選ぶ
+            if (
+                tail_retry_on
+                and not ping
+                and (cinfo["still_cut"] or (ainfo is not None and ainfo.get("truncated_speech")))
+            ):
+                t_tr = time.perf_counter()
+                alt_seed = None if cur_seed is None else int(cur_seed) + melt_pick.SEED_STEP
+                res2, audio2 = gen(alt_seed)
+                audio2, cinfo2, ainfo2 = apply_tail_clean(audio2, int(res2.sample_rate), text)
+                b1 = tail_clean.badness(cinfo, ainfo, audio, int(res.sample_rate))
+                b2 = tail_clean.badness(cinfo2, ainfo2, audio2, int(res2.sample_rate))
+                took_new = b2 < b1
+                if took_new:
+                    res, audio, cinfo, ainfo = res2, audio2, cinfo2, ainfo2
+                    cur_seed = alt_seed
+                    picked = None
+                log(
+                    f"tail retry: {'kept retry' if took_new else 'kept first'} "
+                    f"badness {b1} -> {b2} in {(time.perf_counter() - t_tr) * 1000:.0f} ms {said(text)}"
+                )
             # r33: 切れたときだけ、その区切りを終わりを「！」にして同じ seed で 1 度作り直す（--end-bang-on-cut。既定オフ）
             if (
                 bang_on_cut
@@ -560,8 +741,9 @@ def main() -> int:
                 and tail_cut(audio, res.sample_rate)
             ):
                 t2 = time.perf_counter()
-                sd = chosen if picked is not None else seed
-                res, audio = gen(sd, text=end_bang(tts_text))
+                res, audio = gen(cur_seed, text=end_bang(tts_text))
+                if tail_clean_mode != "off":
+                    audio, _, _ = apply_tail_clean(audio, int(res.sample_rate), text)
                 picked = None
                 log(
                     f"bang on cut: remade in {(time.perf_counter() - t2) * 1000:.0f} ms, "
@@ -579,7 +761,7 @@ def main() -> int:
             )
             out.write(b"IRDA" + struct.pack("<II", int(res.sample_rate), n) + pcm)
             del pcm
-            if spk is not None:  # 返事を書いた後に測る（応答の時間に入れない）。記録は数値だけ
+            if spk is not None and not ping:  # 返事を書いた後に測る（応答の時間に入れない）。温め(ping)は測らない。記録は数値だけ
                 try:
                     out.flush()
                     cs = picked if picked is not None else spk.cos(audio.numpy(), res.sample_rate)

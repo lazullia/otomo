@@ -1,9 +1,10 @@
 //! 夜のお薬の飲み忘れ防止（`--medicine`、既定オフ）
 //!
-//! - 決めた時刻（既定 20:00）に一言。「飲んだ」と聞いたらその日はおしまいにして、時刻を記録に書く
+//! - 決めた時刻（既定 20:00）に一言。「飲んだ」と聞いたらその日はおしまいにして、時刻を記録に書き、
+//!   Discord の置き場（`report_dir`）があればオーナーだけの所にも残す
 //! - 返事が無ければ 15 分おきに、最大 3 回まで言う。3 回言っても聞けなければ Discord（オーナーだけの所）に書く。
 //!   そのあと席に戻ってきたら（seat / return）、もう一度だけ聞く（1 晩に 3 回まで）。23:00 からは言わない
-//! - 次の朝（05:00〜12:00）の最初の着席で、昨日の記録が無ければ「昨日の夜のお薬、飲めた？」と聞く
+//! - 次の朝（05:00〜12:00）の最初の着席で、昨日の記録が無ければ「昨日の夜のお薬、飲めた？」と聞く（答えを記録したら Discord にも残す）
 //! - 「薬飲んだっけ？」には記録から答える（2 回飲まないように）
 //!
 //! 「その日」は 05:00 で替わる（夜中に飲んだ分はその前の晩の分）。記録は日付・時刻だけ（ほかの言葉は持たない）
@@ -426,8 +427,13 @@ impl Medicine {
         Some(c)
     }
 
-    /// 聞いた文がお薬のことなら、決めた文で答える（記録も付ける）
+    /// 聞いた文がお薬のことなら、決めた文で答える（記録も付け、置き場があれば Discord にも残す）
     pub fn answer(&mut self, heard: &str, t: i64) -> Option<(Intent, String)> {
+        self.answer_with_notes(heard, t).map(|(i, s, _)| (i, s))
+    }
+
+    /// 聞いた文がお薬のことなら、決めた文と記録ログ行を返す
+    pub fn answer_with_notes(&mut self, heard: &str, t: i64) -> Option<(Intent, String, Vec<String>)> {
         self.roll(t);
         let waiting = self.waiting(t);
         let i = intent(heard, waiting, self.pending())?;
@@ -441,6 +447,7 @@ impl Medicine {
         let m = self.minute(t);
         let morning = m >= self.cfg.morning.0 && m < 15 * 60;
         let hhmm = self.clock.hhmm(t);
+        let mut notes = Vec::new();
         let text = match i {
             Intent::Ask => {
                 let (label, day) = if yesterday_word {
@@ -483,11 +490,16 @@ impl Medicine {
                                 if d == self.day { "今日" } else { "昨日" }
                             )
                         } else {
-                            self.set(&d, Rec::Taken(when));
+                            self.set(&d, Rec::Taken(when.clone()));
                             self.awaiting = None;
                             self.arrival_due = None;
                             self.cue = None;
                             self.save();
+                            match self.report_taken(&d, &when, &hhmm, t) {
+                                Ok(true) => notes.push("お薬: 飲んだ記録を Discord に書いた".into()),
+                                Ok(false) => {}
+                                Err(e) => notes.push(format!("お薬: 飲んだ記録を Discord に書けなかった（{e}）")),
+                            }
                             if d == self.day {
                                 "えらい！記録しておくね。".into()
                             } else {
@@ -502,6 +514,11 @@ impl Medicine {
                     self.set(&d, Rec::Missed);
                     self.awaiting = None;
                     self.save();
+                    match self.report_missed(&d, &hhmm, t) {
+                        Ok(true) => notes.push("お薬: 飲めなかった記録を Discord に書いた".into()),
+                        Ok(false) => {}
+                        Err(e) => notes.push(format!("お薬: 飲めなかった記録を Discord に書けなかった（{e}）")),
+                    }
                     "そっか、記録しておくね。飲み忘れた分をどうするかは、お薬の説明やお医者さんの言うとおりにしてね。".into()
                 } else {
                     self.awaiting = None;
@@ -509,7 +526,7 @@ impl Medicine {
                 }
             }
         };
-        Some((i, text))
+        Some((i, text, notes))
     }
 
     /// 返事を待っているか（記録用）
@@ -575,12 +592,39 @@ impl Medicine {
         self.write_report("done", &body, &format!("time-{date}-{t}"))
     }
 
+    /// 飲んだ記録を Discord（オーナーだけの所）に書く。置き場が無ければ Ok(false)
+    fn report_taken(&self, day: &str, when: &str, hhmm: &str, t: i64) -> Result<bool, String> {
+        let body = if when.is_empty() {
+            format!("{day} のお薬を飲んだと記録したよ（{hhmm} に確認）。")
+        } else {
+            let at = when.trim_end_matches('に');
+            format!("{day} のお薬を {at} に飲んだと記録したよ。")
+        };
+        self.write_report_titled("お薬の時間", "done", &body, &format!("taken-{day}-{t}"))
+    }
+
+    /// 飲めなかった記録を Discord（オーナーだけの所）に書く。置き場が無ければ Ok(false)
+    fn report_missed(&self, day: &str, hhmm: &str, t: i64) -> Result<bool, String> {
+        let body = format!("{day} のお薬は飲めなかったと記録したよ（{hhmm} に確認）。");
+        self.write_report_titled("お薬の記録", "done", &body, &format!("missed-{day}-{t}"))
+    }
+
     fn write_report(&self, status: &str, body: &str, tag: &str) -> Result<bool, String> {
+        self.write_report_titled("お薬の時間", status, body, tag)
+    }
+
+    fn write_report_titled(
+        &self,
+        title: &str,
+        status: &str,
+        body: &str,
+        tag: &str,
+    ) -> Result<bool, String> {
         let Some(dir) = self.cfg.report_dir.as_ref() else {
             return Ok(false);
         };
         let v = serde_json::json!({
-            "title": "お薬の時間",
+            "title": title,
             "status": status,
             "body": body,
             "private": true,
@@ -881,6 +925,81 @@ mod tests {
             m2.take_cue(at(0, 21, 15 * k));
         }
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "Discord は 1 晩 1 回");
+        std::fs::remove_file(&p).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn recorded_taken_and_missed_are_written_to_discord_report_dir() {
+        let p = tmp("rec-discord.tsv");
+        let dir = tmp("rec-discord-report");
+        let cfg = MedCfg {
+            state: Some(p.clone()),
+            report_dir: Some(dir.clone()),
+            ..MedCfg::default()
+        };
+        let mut m = med(cfg, at(0, 19, 0));
+        m.tick(at(0, 20, 0));
+        m.take_cue(at(0, 20, 0));
+        let (i, s, notes) = m.answer_with_notes("飲んだよ", at(0, 20, 5)).unwrap();
+        assert_eq!(i, Intent::Took);
+        assert_eq!(s, "えらい！記録しておくね。");
+        assert!(notes.iter().any(|n| n.contains("Discord に書いた")), "{notes:?}");
+
+        let mut files: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        assert_eq!(files.len(), 1);
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&files[0]).unwrap()).unwrap();
+        assert_eq!(v["private"], true);
+        assert_eq!(v["title"], "お薬の時間");
+        assert_eq!(v["status"], "done");
+        assert_eq!(v["body"], "2027-01-15 のお薬を 20:05 に飲んだと記録したよ。");
+
+        // 同じ日に重ねて言っても Discord には二重で書かない
+        let (_, dup, dup_notes) = m.answer_with_notes("薬飲んだよ", at(0, 21, 0)).unwrap();
+        assert!(dup.contains("2回飲んでないか"), "{dup}");
+        assert!(dup_notes.is_empty());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+
+        // 2 日目の晩は答えず、翌朝「飲めたよ」と答えたときも Discord に残る
+        assert!(m.arrived(at(2, 7, 30)).is_some());
+        assert_eq!(m.take_cue(at(2, 7, 31)).as_deref(), Some(MORNING_CUE));
+        let (_, s2, n2) = m.answer_with_notes("飲めたよ", at(2, 7, 32)).unwrap();
+        assert_eq!(s2, "よかった、記録しておくね。");
+        assert!(n2.iter().any(|n| n.contains("Discord に書いた")), "{n2:?}");
+
+        // 3 日目の晩も答えず、翌朝「飲めなかった」と答えたときも Discord に残る
+        assert!(m.arrived(at(3, 7, 0)).is_some());
+        assert_eq!(m.take_cue(at(3, 7, 0)).as_deref(), Some(MORNING_CUE));
+        let (_, s3, n3) = m.answer_with_notes("飲めなかった", at(3, 7, 1)).unwrap();
+        assert!(s3.contains("お医者さん"), "{s3}");
+        assert!(n3.iter().any(|n| n.contains("Discord に書いた")), "{n3:?}");
+
+        files = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        files.sort();
+        assert_eq!(files.len(), 3);
+        let parsed: Vec<serde_json::Value> = files
+            .iter()
+            .map(|f| serde_json::from_str(&std::fs::read_to_string(f).unwrap()).unwrap())
+            .collect();
+        assert!(parsed.iter().all(|v| v["private"] == true && v["status"] == "done"));
+        assert!(parsed.iter().any(|v| {
+            v["title"] == "お薬の時間"
+                && v["body"] == "2027-01-16 のお薬を飲んだと記録したよ（07:32 に確認）。"
+        }));
+        assert!(parsed.iter().any(|v| {
+            v["title"] == "お薬の記録"
+                && v["body"] == "2027-01-17 のお薬は飲めなかったと記録したよ（07:01 に確認）。"
+        }));
+
         std::fs::remove_file(&p).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }

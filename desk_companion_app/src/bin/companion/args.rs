@@ -135,6 +135,11 @@ pub struct Args {
     pub background_dir: Option<PathBuf>,
     pub background_hours: desk_companion_app::backdrop::DayBands,
     pub background_fade_ms: u64,
+    /// オンデマンド部屋カメラの Unix ソケット（`--room-cam PATH`、既定オフ）
+    pub room_cam: Option<PathBuf>,
+    /// ゆるい定期見守り（`--room-watch`、既定オフ）と間隔分（`--room-watch-min N`、既定 30）
+    pub room_watch: bool,
+    pub room_watch_min: u64,
     /// r97: おやすみモード（`--story` と `--story-…`）
     pub story: Option<desk_companion_app::story::StoryCfg>,
     pub wake_window: Option<f64>,
@@ -421,6 +426,9 @@ impl Default for Args {
             background_dir: None,
             background_hours: desk_companion_app::backdrop::DayBands::default(),
             background_fade_ms: desk_companion_app::backdrop::DEFAULT_FADE_MS,
+            room_cam: None,
+            room_watch: false,
+            room_watch_min: desk_companion_app::vision::WATCH_DEFAULT_MIN,
             story: None,
             wake_window: None,
             wake_follow: None,
@@ -706,6 +714,21 @@ pub fn parse(a: &[String]) -> Args {
             }
             "--first-steps" => o.iopts.first_steps = Some(v.parse().unwrap_or_else(|_| usage())),
             "--split-min" => o.iopts.split_min_chars = v.parse().unwrap_or_else(|_| usage()),
+            "--no-split-comma" => {
+                o.iopts.split_comma = false;
+                step = 1;
+            }
+            "--tail-clean" => {
+                let m = v.trim().to_ascii_lowercase();
+                if !matches!(m.as_str(), "off" | "wave" | "asr" | "asr-always") {
+                    usage();
+                }
+                o.iopts.tail_clean = Some(m);
+            }
+            "--tail-retry" => {
+                o.iopts.tail_retry = true;
+                step = 1;
+            }
             "--end-bang" => {
                 o.iopts.end_bang = true;
                 step = 1;
@@ -817,6 +840,12 @@ pub fn parse(a: &[String]) -> Args {
                     .story_audio = true;
                 step = 1;
             }
+            "--web-view-all-audio" => {
+                o.web_view
+                    .get_or_insert_with(desk_companion_app::run::WebCfg::default)
+                    .all_audio = true;
+                step = 1;
+            }
             "--web-view-memory" => {
                 o.web_view
                     .get_or_insert_with(desk_companion_app::run::WebCfg::default)
@@ -867,6 +896,16 @@ pub fn parse(a: &[String]) -> Args {
             }
             "--background-fade-ms" => {
                 o.background_fade_ms = v.parse().unwrap_or_else(|_| usage());
+            }
+            "--room-watch-min" => {
+                o.room_watch_min = v.parse::<u64>().ok().filter(|&n| (5..=240).contains(&n)).unwrap_or_else(|| usage());
+            }
+            "--room-cam" => {
+                o.room_cam = if v == "off" {
+                    None
+                } else {
+                    Some(PathBuf::from(v))
+                };
             }
             "--sleepy-hours" => {
                 o.sleepy_hours = if v == "off" {
@@ -1164,6 +1203,22 @@ pub fn parse(a: &[String]) -> Args {
                         std::process::exit(2)
                     });
             }
+            "--plan-critique" => {
+                o.llm_opt.style.plan = match v.as_str() {
+                    "off" => None,
+                    "on" => Some(desk_companion_app::plan_critique::default_examples()),
+                    f => {
+                        let t = std::fs::read_to_string(f).unwrap_or_else(|e| {
+                            eprintln!("--plan-critique {f}: {e}");
+                            std::process::exit(2)
+                        });
+                        Some(desk_companion_app::llm::parse_examples(&t).unwrap_or_else(|e| {
+                            eprintln!("--plan-critique {f}: {e}");
+                            std::process::exit(2)
+                        }))
+                    }
+                }
+            }
             "--llm-lora-when" => match v.as_str() {
                 "down" => o.llm_opt.style.lora_down = true,
                 "always" => o.llm_opt.style.lora_down = false,
@@ -1275,6 +1330,10 @@ pub fn parse(a: &[String]) -> Args {
             }
             "--radio-briefing" => {
                 o.radio_briefing = true;
+                step = 1;
+            }
+            "--room-watch" => {
+                o.room_watch = true;
                 step = 1;
             }
             "--music" => {
@@ -1552,6 +1611,7 @@ pub fn parse(a: &[String]) -> Args {
     // r171: 返事の頼みを組むときに参照する（オフなら指示は今までと同じ）
     o.llm_opt.style.music = o.music;
     o.llm_opt.style.task_ask = o.task_ask;
+    o.llm_opt.style.room_cam = o.room_cam.clone();
     // 毒の強さ: 返事を作る側と声の頼み（main の `Tone`）が同じ数を分け合う。置き場の強さは main で読む
     o.llm_opt.style.mood = o.memory_mood.then(|| std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0)));
     o.llm_opt.style.tone = o.tone.map(|l| std::sync::Arc::new(std::sync::atomic::AtomicU8::new(l as u8)));
@@ -1824,9 +1884,9 @@ mod tests {
         assert_eq!(p(&["--window-fps", "60"]).window_fps, 60);
         assert_eq!(o.window_idle_fps, 15);
         assert_eq!(p(&["--window-idle-fps", "0"]).window_idle_fps, 0);
-        assert_eq!((o.window_threads, o.window_idle_threads), (4, 2));
+        assert_eq!((o.window_threads, o.window_idle_threads), (4, 1));
         assert_eq!(p(&["--window-threads", "12"]).window_threads, 12);
-        assert_eq!(p(&["--window-idle-threads", "1"]).window_idle_threads, 1);
+        assert_eq!(p(&["--window-idle-threads", "2"]).window_idle_threads, 2);
         assert_eq!(
             p(&["--haas-keywords", "ルナ"]).haas_keywords.as_deref(),
             Some("ルナ")
@@ -1908,6 +1968,8 @@ mod tests {
         let o = p(&["--memory-diary-voice", "--web-view", "0.0.0.0:8765", "--web-view-memory"]);
         assert!(o.memory_diary_voice && o.web_view.as_ref().is_some_and(|w| w.memory));
         assert!(!p(&["--web-view", "0.0.0.0:8765"]).web_view.unwrap().memory, "記憶の頁は既定オフ");
+        assert!(!p(&["--web-view", "0.0.0.0:8765"]).web_view.unwrap().all_audio, "全音声配信は既定オフ");
+        assert!(p(&["--web-view", "0.0.0.0:8765", "--web-view-all-audio"]).web_view.unwrap().all_audio);
         let o = p(&["--memory-forget-voice", "--turns", "1"]);
         assert!(o.memory_forget_voice && !o.memory_recall);
         assert_eq!(o.turns, Some(1));
@@ -2109,6 +2171,19 @@ mod tests {
         assert!(!p(&["--mic-reopen", "--no-mic-reopen"]).mic_reopen);
         let o = p(&["--no-mic-reopen", "--turns", "1"]);
         assert_eq!(o.turns, Some(1), "--no-mic-reopen は値を取らない");
+    }
+
+    #[test]
+    fn room_cam_and_watch_flags() {
+        let d = p(&[]);
+        assert!(d.room_cam.is_none());
+        let rc = p(&["--room-cam", "/tmp/cam.sock"]);
+        assert_eq!(rc.room_cam.as_deref(), Some(std::path::Path::new("/tmp/cam.sock")));
+        assert_eq!(rc.llm_opt.style.room_cam.as_deref(), Some(std::path::Path::new("/tmp/cam.sock")));
+        assert!(!d.room_watch);
+        let rw = p(&["--room-cam", "/tmp/cam.sock", "--room-watch", "--room-watch-min", "20", "--turns", "1"]);
+        assert!(rw.room_watch);
+        assert_eq!(rw.room_watch_min, 20);
     }
 
     #[test]
@@ -2324,6 +2399,9 @@ mod tests {
         assert_eq!(p(&["--llm-lora", "0:0.7"]).llm_opt.style.lora, vec![(0, 0.7)]);
         assert!(!p(&["--llm-lora", "0:0.3"]).llm_opt.style.lora_down);
         assert!(p(&["--llm-lora", "0:0.3", "--llm-lora-when", "down"]).llm_opt.style.lora_down);
+        assert!(p(&[]).llm_opt.style.plan.is_none());
+        assert_eq!(p(&["--plan-critique", "on"]).llm_opt.style.plan.map(|v| v.len()), Some(8));
+        assert!(p(&["--plan-critique", "on", "--plan-critique", "off"]).llm_opt.style.plan.is_none());
     }
 
     #[test]

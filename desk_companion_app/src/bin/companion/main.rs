@@ -66,14 +66,14 @@ fn usage() -> ! {
     eprintln!("        companion mic-check [--seconds 8] [--hang ms] [--start-db dB] [--trivial-acoustic（r46: 声の強さ dBFS も出す）] [--trace-levels F（r71: 20 ms ごとの強さ dB の数だけを F に書く。0600。音・文は書かない）]");
     eprintln!("        companion echo-check ＋ 声の引数 [--text 文 | --texts \"文|文|…\"] [--start-db dB] [--hang ms] [--barge-in-db dB]（r69。自分の声の回り込みを測る。記録は強さの数だけ）");
     eprintln!("        companion devices");
-    eprintln!("  声: [--irodori LAUNCHER] [--caption C] [--ref F... | --ref-dir D | --self-ref | --no-ref] [--irodori-timeout 秒] [--max-restarts N] [--no-fallback] [--fake] [--no-warm] [--melt-pick K（短い区切りを K 個作り近さの高い方）] [--melt-retry | --no-melt-retry（溶けたら 1 度作り直す。r27 から既定オン）] [--melt-punct（短い区切りの「。」を声だけ「！」に）] [--irodori-model M（既定は v4.1-Small-MF）] [--end-bang（夜間 B。声に渡す文だけ終わりの「。」「、」を「！」に。既定オフ）] [--end-bang-on-cut（r33。切れた区切りだけ「！」で作り直す。既定オフ）] [--no-fast-first] [--no-warm-ping]");
+    eprintln!("  声: [--irodori LAUNCHER] [--caption C] [--ref F... | --ref-dir D | --self-ref | --no-ref] [--irodori-timeout 秒] [--max-restarts N] [--no-fallback] [--fake] [--no-warm] [--melt-pick K（短い区切りを K 個作り近さの高い方）] [--melt-retry | --no-melt-retry（溶けたら 1 度作り直す。r27 から既定オン）] [--melt-punct（短い区切りの「。」を声だけ「！」に）] [--irodori-model M（既定は v4.1-Small-MF）] [--no-split-comma（読点「、」で区切らず文単位で作る。既定オフ）] [--tail-clean off|wave|asr|asr-always（末尾の言葉にならない音を波形／Haas トークン時刻で切除。既定 off）] [--tail-retry（末尾が急断・語尾欠けのままなら別 seed で 1 度作り直す。既定オフ）] [--end-bang（夜間 B。声に渡す文だけ終わりの「。」「、」を「！」に。既定オフ）] [--end-bang-on-cut（r33。切れた区切りだけ「！」で作り直す。既定オフ）] [--no-fast-first] [--no-warm-ping]");
     eprintln!("  区切りの終わり: [--tail-fade ms（既定 50。切れている区切りの最後を 0 まで下げる。0 で下げない）] [--no-ext-voice-gather（r116: 外のイベントの一言の区切りを作ったそばから鳴らす。既定は全部作り終えてから 1 つの声で鳴らし、文の間を空けない）]");
     eprintln!("  遅れの記録: [--latency-every N（r133: 話しかけを N 回終えるごとに、区間ごとの遅れ（件数・p50・p95）を記録に 1 行出す。既定 0 = 出さない。終わりのまとめには必ず出す）]");
     eprintln!("  文の間: [--gap-stretch（r141: 次の文の声がまだ届かず間が空きそうなとき、今の文の終わり（最後の 1 秒まで）を声の高さを変えずに少し延ばして待ちを薄くする。1 文 300 ms・1 回の返事で 3 回まで。最後の文・次が届いている文は延ばさない。既定オフ）] [--gap-stretch-ratio R（延ばす速さ。0.85〜1.0 に丸める。既定 0.9。--gap-stretch と一緒のときだけ効く）] [--tts-join（r163: 台本の読み上げ・おやすみモードだけ、読点では切らずに文ごと（短い文はつなげる）に声を作り、閉じかっこを同じ文に残し、切れ端の頭と終わりの無音をそろえて頭と終わりをなめらかにする。既定オフ）]");
     eprintln!("  出口: [--out-buffer-frames N（r136: 出口のバッファを N フレームで頼む実験。32〜8192、0 は付けないのと同じ。既定は付けない = 機器の既定の大きさ。機器の範囲に収め、作れなければ既定に戻す）] [--startup-test-tone（r167: 起動時に音の出口を開く。既定オフ。一部のスピーカーは開いたときに機械音を出すので、既定は最初の声のときに開く）] [--audio-null（r180: 音の出口の機器を開かず、声を実際の時間の速さで捨てる。確かめ用。既定オフ）]");
     eprintln!("  窓: [--window model3.json --core LIB [--idle motion3.json]] [--size WxH] [--upper R] [--no-ambient] [--mouth-voice-level（r53。口の開きを声の強さの 3 段で。既定オフ）] [--sleepy-hours HH:MM-HH:MM（r156。深夜の眠い仕草・穏やか返事の眠い化。既定オフ）]");
     eprintln!("  背景（r150、既定オフ）: [--background-dir DIR（morning.png・day.png・night.png と *-dark.png / bright.png / dark.png）] [--background-hours M,D,N（既定 5,10,17）] [--background-fade-ms N（既定 1200、0 で即切り替え）]");
-    eprintln!("  返事: 既定は {DEFAULT_HTTP_ADDR} へ HTTP で聞く。[--llm-http ADDR] [--llm-model M] [--llm-timeout 秒] [--llm-max-chars N] [--llm-max-tokens N] [--llm-system 文] [--llm-examples turns|inline|marked|off] [--llm-examples-file F.jsonl（例を 1 行 1 組の JSON。user と reply で差し替える）] [--llm-lora ID[:強さ],…（返事の頼みだけ llama-server の LoRA を効かせる。既定オフ）] [--llm-lora-when down|always（down なら落ち込み・失敗の話のときだけ LoRA を効かせる。既定 always）] [--llm-dump F.jsonl（頼みの messages と返事を 1 行ずつ足す。0600。学習の組を作るため）] [--llm-temperature T] [--llm-stream（返事を流れで受け、最初の区切りを先に作る）] [--avoid-short prompt,check,grammar（r27。溶けやすい短い返事を避ける。既定オフ）] [--avoid-short-min N（既定 8）] [--no-llm-warm] [--no-zh-ban（r65。中国語の言葉のトークンを禁じない）] [--no-llm]");
+    eprintln!("  返事: 既定は {DEFAULT_HTTP_ADDR} へ HTTP で聞く。[--llm-http ADDR] [--llm-model M] [--llm-timeout 秒] [--llm-max-chars N] [--llm-max-tokens N] [--llm-system 文] [--llm-examples turns|inline|marked|off] [--llm-examples-file F.jsonl（例を 1 行 1 組の JSON。user と reply で差し替える）] [--llm-lora ID[:強さ],…（返事の頼みだけ llama-server の LoRA を効かせる。既定オフ）] [--llm-lora-when down|always（down なら落ち込み・失敗の話のときだけ LoRA を効かせる。既定 always）] [--plan-critique on|off|F.jsonl（計画の話のときだけ、甘い前提を一言指摘する向け方と例を添える。F は例の差し替え。既定オフ）] [--llm-dump F.jsonl（頼みの messages と返事を 1 行ずつ足す。0600。学習の組を作るため）] [--llm-temperature T] [--llm-stream（返事を流れで受け、最初の区切りを先に作る）] [--avoid-short prompt,check,grammar（r27。溶けやすい短い返事を避ける。既定オフ）] [--avoid-short-min N（既定 8）] [--no-llm-warm] [--no-zh-ban（r65。中国語の言葉のトークンを禁じない）] [--no-llm]");
     eprintln!("  知らせ（live）: [--inbox DIR] [--inbox-state F] [--inbox-every 秒] [--inbox-after-talk 秒] [--quiet 23-7 | --quiet off] [--mute-minutes 分（M の長さ。既定は次の夜明けまで）]");
     eprintln!("  知らせの確かめ用（live）: [--sim-clock HH:MM[:SS]（今日のこの時刻から）] [--sim-speed 倍] [--sim-keys F@09:00,M@sound2]");
     eprintln!("  呼びかけ（live）: 既定は「{}」（前に「ねえ」を付けてもよい）。[--wake \"言葉|書き方…\"] [--wake-config F（既定 $DC_TRIAL/wake.conf があれば）] [--wake-fuzzy] [--wake-sound（r74。子音が同じで母音 1 拍の違いまで当てる。既定オフ）] [--wake-window 秒] [--wake-follow 秒（r76。返事のあと呼びかけなしで聞く。既定 8、0 で開けない）] [--wake-off（いつも答える）] [--sim-button N,M（確かめ用）]", desk_companion_app::wake::DEFAULT_PHRASES);
@@ -86,14 +86,15 @@ fn usage() -> ! {
     eprintln!("  長い話しかけ（live、r118。既定オフ）: [--listen-long-ms N（例 45000。15 秒ごとの区切りを先に聞き取ってつなぎ、N ms まで 1 つのターンとして聞く。15001〜60000、0 でオフ）]");
     eprintln!("  マイクの開き直し（live、r132。既定オン）: [--no-mic-reopen（流れが止まったら既定の入力を開き直さない）] [--mic-reopen（明示のオン。後から書いた方が勝つ）]");
     eprintln!("  今日の日付・場所（r84）: 既定で、日付・時刻・天気・場所の言葉のときだけ今日の日付を添える。[--place 場所] [--context-config F（既定 $DC_TRIAL/context.conf があれば。place = 場所）] [--no-context]");
-    eprintln!("  窓の出し方（r92。iPad の Sidecar など）: [--window-resizable（縦横比を保って広げられる・全画面にできる）] [--window-borderless] [--window-topmost] [--window-pos X,Y] [--window-fps N（1 秒に描く枚数。1〜60、既定 30）] [--window-idle-fps N（話していない静かな間の枚数。0〜60、既定 15、0 で落とさない）] [--window-threads N（絵を描く手の数。1〜16、既定 4）] [--window-idle-threads N（静かな間の手の数。1〜16、既定 2）] [--window-follow-extra（r95: 2 枚目の画面が現れたら移り、消えたら戻る）]");
-    eprintln!("  ブラウザに映す（r96。iPad の Safari など）: [--web-view ADDR:PORT（例 0.0.0.0:8765）] [--web-view-fps N（既定 15）] [--web-view-token FILE|off（既定 $DC_TRIAL/web-view-token、0600。off は合言葉なしで、家の中の IP からだけ受ける）] [--web-view-story-audio（r104。おやすみモードの声を、頁で「音を iPad で鳴らす」を押した iPad から鳴らし、Mac は無音）] [--web-view-memory（/memory の頁で、覚えていることの一覧・忘れさせる・日記を読む。記憶と合言葉が要る）]");
+    eprintln!("  窓の出し方（r92。iPad の Sidecar など）: [--window-resizable（縦横比を保って広げられる・全画面にできる）] [--window-borderless] [--window-topmost] [--window-pos X,Y] [--window-fps N（1 秒に描く枚数。1〜60、既定 30）] [--window-idle-fps N（話していない静かな間の枚数。0〜60、既定 15、0 で落とさない）] [--window-threads N（絵を描く手の数。1〜16、既定 4）] [--window-idle-threads N（静かな間の手の数。1〜16、既定 1）] [--window-follow-extra（r95: 2 枚目の画面が現れたら移り、消えたら戻る）]");
+    eprintln!("  ブラウザに映す（r96。iPad の Safari など）: [--web-view ADDR:PORT（例 0.0.0.0:8765）] [--web-view-fps N（既定 15）] [--web-view-token FILE|off（既定 $DC_TRIAL/web-view-token、0600。off は合言葉なしで、家の中の IP からだけ受ける）] [--web-view-story-audio（r104。おやすみモードの声を、頁で「音を iPad で鳴らす」を押した iPad から鳴らし、Mac は無音）] [--web-view-all-audio（3D フロントエンド向け。/audio に聞き手がつながっている間は通常会話を含む全ての声を流す）] [--web-view-memory（/memory の頁で、覚えていることの一覧・忘れさせる・日記を読む。記憶と合言葉が要る）]");
     eprintln!("  呼びかけの確かめ（r90）: [--haas-keywords 言葉（5 字までの短い文が呼びかけでなければ、言葉に寄せて聞き直す）] [--wake-log-text（捨てた文も記録に書く）]");
     eprintln!("  切れ端と呼びかけ（live、r99。既定オフ）: [--hold-fragments（窓の中の、かなだけ 3 字以下の切れ端に返事をせず次の話につなぐ。話している間の切れ端では止まらない）] [--wake-tail（「〜、ルナ」のように文の終わりの呼びかけも受け付ける）]");
     eprintln!("  前のやり取り（live、r100。既定 0）: [--llm-history N（返事の頼みに、この会話のやり取りを後ろに足していく。N 組を超えたら古い半分を落とす。10 分話さなければ新しい会話）] [--llm-slot N（llama-server のスロットを固定）] [--llm-ext-slot N（r105: イベントの言い方と温めの頼みだけ別のスロットに）] [--llm-keep-warm S（r105: 待っている間、S 秒ごとに重みを温める頼みを送る。既定 0＝送らない）]");
+    eprintln!("  調べるかの判断の測り: companion search-judge-eval --eval-items F.jsonl（1 行 {{\"text\",\"want\":\"search\"|\"skip\",\"kind\",\"before\"?}}。外れた文も出すので手元で見る）");
     eprintln!("  LLM の測り（r88）: companion llm-eval --eval-items F.jsonl [--eval-out OUT.jsonl] [--eval-gap-ms 600] [--runs N] ＋ 返事の引数");
     eprintln!("  朝の一言の今日の予定（r103。既定なし）: [--morning-agenda FILE（cal-bridge の agenda が書く今日の予定。朝の一言のときだけ読んで添える）]");
-    eprintln!("  天気予報（r85。既定オフ）: [--weather CMD（起動時と 5・11・17 時の発表の後に CMD 場所 を回し、天気の言葉のときだけ添える。例 scripts/weather-jma.sh）]");
+    eprintln!("  天気予報（r85。既定オフ）: [--weather CMD（起動時・日付の替わった後・5・11・17 時の発表の後に CMD 場所 を回し、天気の言葉のときだけ添える。例 scripts/weather-jma.sh）]");
     eprintln!("  調べもの（live、r81。既定オフ）: [--delegate-search CMD（「〜を調べて」を裏で CMD 調べる言葉 に任せ、結果を待っている間に話す。例 scripts/web-search.sh・scripts/gemini-search.sh）] [--delegate-auto（頼みの言い方が無くても、制度・補助金・価格・数値・組織の問いは調べる。90 秒に 1 回まで）]");
     eprintln!("  聞き取りの直し（live、r161。既定オフ）: [--asr-fix（聞き取った文を、手元の LLM で聞き間違いだけ直す。呼びかけだけの文は直さない。--no-llm なら直さない）] [--asr-fix-ms N（待つ上限 ms。既定 350。過ぎたら、もとの文で進む）] [--asr-fix-slot N（頼む llama-server のスロット。既定は --llm-ext-slot。会話の --llm-slot と同じにはできない）]");
     eprintln!("  台本の読み上げ（live、r159。既定オフ。おやすみモードとは別）: [--script-read（iPad の /stories 頁で「読む」を押したら、その台本をすぐ読む。--web-view と合言葉のファイルが要る（--web-view-token off では使えない）。iPad で聞くなら --web-view-story-audio と頁の「音を iPad で鳴らす」）] [--script-dir D（置き場。既定は --story-dir、無ければ $DC_TRIAL/stories）]");
@@ -245,6 +246,9 @@ fn main() {
         background_dir,
         background_hours,
         background_fade_ms,
+        room_cam,
+        room_watch,
+        room_watch_min,
         story,
         sim_button,
         mute_minutes,
@@ -373,6 +377,12 @@ fn main() {
     } else {
         "会話文は記録しない（字数だけ。書くときは --log-text）".into()
     });
+    if let Some(sock) = room_cam.as_ref() {
+        log.line(format!(
+            "部屋カメラ（--room-cam）: {}（視覚の頼みがあった時だけ 1 枚撮影し、保存せずローカル LLM へ渡す）",
+            sock.display()
+        ));
+    }
     // r84: 今日の日付・場所。既定（日付だけ）→ 設定ファイル（$DC_TRIAL/context.conf があれば）→ 引数 の順に上書き
     let context = context_on.then(|| {
         let mut c = desk_companion_app::context::Context::new(None);
@@ -408,7 +418,7 @@ fn main() {
     let weather = match (weather, context.as_ref().and_then(|c| c.place.clone())) {
         (Some(cmd), Some(place)) => {
             log.line(format!(
-                "天気予報（r85）: {} を起動時と 5・11・17 時の発表の後に裏で回し（場所の言葉を渡す）、天気の言葉のときだけ返事の頼みに添える",
+                "天気予報（r85）: {} を起動時・日付の替わった後・5・11・17 時の発表の後に裏で回し（場所の言葉を渡す）、天気の言葉のときだけ返事の頼みに添える",
                 cmd.display()
             ));
             Some(desk_companion_app::weather::Weather::new(cmd, place))
@@ -549,6 +559,12 @@ fn main() {
                 &mut log,
             );
         }
+        "search-judge-eval" => {
+            let Some(items) = eval_items.as_deref() else {
+                usage()
+            };
+            return checks::search_judge_eval(items, &mut log);
+        }
         "live" | "voice" | "chat" | "echo-check" => {}
         _ => usage(),
     }
@@ -560,21 +576,40 @@ fn main() {
             if iopts.prepared_dir.is_some() { "（r105: 置き場のファイルにも取っておく。立ち直したら読み直す）" } else { "" }
         ));
     }
-    if iopts.asr_pick > 1 || prepare_k > 1 {
+    let need_tail_asr = matches!(iopts.tail_clean.as_deref(), Some("asr" | "asr-always"));
+    if iopts.asr_pick > 1 || prepare_k > 1 || need_tail_asr {
         iopts.asr_paths = haas.as_ref().map(|(l, m)| {
             (
                 l.to_string_lossy().into_owned(),
                 m.to_string_lossy().into_owned(),
             )
         });
-        log.line(match &iopts.asr_paths {
-            Some(_) if iopts.asr_pick > 1 => format!(
-                "おやすみモードの声（r101）: 前もって作った声が無い文は、{} 個の seed で作り、聞き取り直して文にいちばん近い声を使う",
-                iopts.asr_pick
-            ),
-            Some(_) => "おやすみモードの声（r101）: 前もって作った声が無い文は、1 つだけ作る".into(),
-            None => "おやすみモードの声（r101）: --story-pick・--story-prepare には --haas が要る（選ばず・前もって作らない）".into(),
-        });
+        if iopts.asr_pick > 1 || prepare_k > 1 {
+            log.line(match &iopts.asr_paths {
+                Some(_) if iopts.asr_pick > 1 => format!(
+                    "おやすみモードの声（r101）: 前もって作った声が無い文は、{} 個の seed で作り、聞き取り直して文にいちばん近い声を使う",
+                    iopts.asr_pick
+                ),
+                Some(_) => "おやすみモードの声（r101）: 前もって作った声が無い文は、1 つだけ作る".into(),
+                None => "おやすみモードの声（r101）: --story-pick・--story-prepare には --haas が要る（選ばず・前もって作らない）".into(),
+            });
+        }
+        if need_tail_asr {
+            log.line(match &iopts.asr_paths {
+                Some(_) => format!(
+                    "末尾の言葉にならない音対策（--tail-clean {}）: 波形切除に加えて Haas のトークン時刻で言い終わり直後を精密カットする",
+                    iopts.tail_clean.as_deref().unwrap_or("")
+                ),
+                None => format!(
+                    "末尾の言葉にならない音対策（--tail-clean {}）: --haas が無いため波形切除だけで動く",
+                    iopts.tail_clean.as_deref().unwrap_or("")
+                ),
+            });
+        }
+    } else if let Some(m) = iopts.tail_clean.as_deref().filter(|&m| m != "off") {
+        log.line(format!(
+            "末尾の言葉にならない音対策（--tail-clean {m}）: 波形・音響特徴で末尾の孤立ゴミ・崩れ尾を切除する"
+        ));
     }
     let mut voice = make_voice(
         fake,
@@ -1432,6 +1467,39 @@ fn main() {
                     ));
                     desk_companion_app::heard_doubt::HeardDoubt::new()
                 }),
+                room_watch: if room_watch && !llm_opt.no_llm {
+                    room_cam.clone().map(|sock| {
+                        let addr = llm_opt
+                            .http
+                            .clone()
+                            .unwrap_or_else(|| DEFAULT_HTTP_ADDR.to_string());
+                        let model = llm_opt
+                            .model
+                            .clone()
+                            .unwrap_or_else(|| DEFAULT_HTTP_MODEL.to_string());
+                        let slot = llm_opt.ext_slot.or(llm_opt.slot);
+                        let seed = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_nanos() as u64)
+                            .unwrap_or(11);
+                        let rw = desk_companion_app::vision::RoomWatch::new(
+                            sock,
+                            addr,
+                            model,
+                            slot,
+                            room_watch_min,
+                            seed,
+                        );
+                        log.line(format!(
+                            "部屋見守り（--room-watch）: 約 {} 分ごとに静かな昼間だけそっと確認し、変化があれば 1 日 {} 回まで一言かける（夜間・暗所・集中中・ミュート・居眠り中は見送り）",
+                            rw.interval_min(),
+                            desk_companion_app::vision::WATCH_MAX_PER_DAY
+                        ));
+                        rw
+                    })
+                } else {
+                    None
+                },
                 touch: touch.then(|| {
                     log.line(format!(
                         "なでる・つつく（--touch。既定はオフ）: 窓の上のほう（頭）を左右になでると照れ隠しの一言、{} 秒の間に {} 回つつくと返す（続けてつつくと「しつこい」）。短いクリックは今までどおり次の 1 回を呼びかけなしで聞く。決めた文で、声は起動時に作る",

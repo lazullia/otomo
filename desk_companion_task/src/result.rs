@@ -170,6 +170,103 @@ fn is_inside_work(p: &Path, work_dir: &Path, work_canon: Option<&Path>) -> bool 
     work_canon.is_some_and(|wc| p.starts_with(wc))
 }
 
+fn is_path_token_sep(c: char) -> bool {
+    c.is_whitespace() || matches!(c, ';' | '|' | '&')
+}
+
+fn leading_wrapper_len(s: &str) -> usize {
+    let mut rest = s;
+    loop {
+        let trimmed = rest.trim_start_matches(['"', '\'', '`']);
+        if let Some(after) = trimmed
+            .strip_prefix("$(")
+            .or_else(|| trimmed.strip_prefix('('))
+        {
+            rest = after;
+        } else {
+            rest = trimmed;
+            break;
+        }
+    }
+    s.len() - rest.len()
+}
+
+fn strip_token_wrappers(raw: &str) -> &str {
+    let mut tok = raw.trim_matches(['"', '\'', '`']);
+    loop {
+        if let Some(inner) = tok.strip_prefix("$(").and_then(|s| s.strip_suffix(')')) {
+            tok = inner;
+        } else if let Some(inner) = tok.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+            tok = inner;
+        } else if let Some(inner) = tok.strip_prefix("$(") {
+            tok = inner;
+        } else if let Some(inner) = tok.strip_prefix('(') {
+            tok = inner;
+        } else {
+            break;
+        }
+        tok = tok.trim_matches(['"', '\'', '`']);
+    }
+    tok
+}
+
+fn match_single_work_prefix(s: &str, work: &Path) -> Option<usize> {
+    let w = work.to_str()?.trim_end_matches('/');
+    if w.is_empty() {
+        return None;
+    }
+    let (prefix_len, rest) = if let Some(after_scheme) = s.strip_prefix("file://") {
+        let after_work = after_scheme.strip_prefix(w)?;
+        ("file://".len() + w.len(), after_work)
+    } else {
+        let after_work = s.strip_prefix(w)?;
+        (w.len(), after_work)
+    };
+    let boundary_ok = rest.is_empty()
+        || rest.starts_with('/')
+        || rest.starts_with(|c: char| is_path_token_sep(c) || matches!(c, '"' | '\'' | '`' | ')'));
+    boundary_ok.then_some(prefix_len)
+}
+
+fn match_work_prefix_len(s: &str, work_dir: &Path, work_canon: Option<&Path>) -> Option<usize> {
+    let a = match_single_work_prefix(s, work_dir);
+    let b = work_canon.and_then(|wc| match_single_work_prefix(s, wc));
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x.max(y)),
+        (Some(x), None) | (None, Some(x)) => Some(x),
+        (None, None) => None,
+    }
+}
+
+fn inspect_path_token(
+    tok: &str,
+    work_dir: &Path,
+    work_canon: Option<&Path>,
+    has_path: &mut bool,
+    has_outside_path: &mut bool,
+) {
+    if tok.is_empty() {
+        return;
+    }
+    if let Some(rest) = tok.strip_prefix("file://") {
+        *has_path = true;
+        let p = Path::new(rest);
+        if !p.is_absolute() || !is_inside_work(p, work_dir, work_canon) {
+            *has_outside_path = true;
+        }
+    } else if tok.starts_with('/') {
+        *has_path = true;
+        if !is_inside_work(Path::new(tok), work_dir, work_canon) {
+            *has_outside_path = true;
+        }
+    } else if tok == "~" || tok.starts_with("~/") || has_parent_dir(tok) {
+        *has_path = true;
+        *has_outside_path = true;
+    } else if tok.starts_with("./") || tok.contains('/') {
+        *has_path = true;
+    }
+}
+
 fn inspect_path_str(
     s: &str,
     work_dir: &Path,
@@ -181,54 +278,31 @@ fn inspect_path_str(
     if t.is_empty() {
         return;
     }
-    if let Some(rest) = t.strip_prefix("file://") {
-        *has_path = true;
-        let p = Path::new(rest);
-        if !p.is_absolute() || !is_inside_work(p, work_dir, work_canon) {
-            *has_outside_path = true;
-        }
-        return;
-    }
-    if t.starts_with('/') {
-        *has_path = true;
-        if !is_inside_work(Path::new(t), work_dir, work_canon) {
-            *has_outside_path = true;
-        }
-        return;
-    }
-    if t == "~" || t.starts_with("~/") {
-        *has_path = true;
-        *has_outside_path = true;
-        return;
-    }
-    if has_parent_dir(t) {
-        *has_path = true;
-        *has_outside_path = true;
-        return;
-    }
-    if t.starts_with("./") || t.contains('/') {
-        *has_path = true;
-    }
-    for raw_tok in t.split_whitespace() {
-        let tok = raw_tok.trim_matches(['"', '\'']);
-        if tok.is_empty() {
-            continue;
-        }
-        if let Some(rest) = tok.strip_prefix("file://") {
-            *has_path = true;
-            let p = Path::new(rest);
-            if !p.is_absolute() || !is_inside_work(p, work_dir, work_canon) {
-                *has_outside_path = true;
+    let mut i = 0;
+    while i < t.len() {
+        while let Some(c) = t[i..].chars().next() {
+            if is_path_token_sep(c) {
+                i += c.len_utf8();
+            } else {
+                break;
             }
-        } else if tok.starts_with('/') {
-            *has_path = true;
-            if !is_inside_work(Path::new(tok), work_dir, work_canon) {
-                *has_outside_path = true;
-            }
-        } else if tok == "~" || tok.starts_with("~/") || has_parent_dir(tok) {
-            *has_path = true;
-            *has_outside_path = true;
         }
+        if i >= t.len() {
+            break;
+        }
+        // 作業ディレクトリ自体に空白等が含まれる場合でも 1 つの断片として調べる
+        let check_start = i + leading_wrapper_len(&t[i..]);
+        let scan_from = match match_work_prefix_len(&t[check_start..], work_dir, work_canon) {
+            Some(len) => check_start + len,
+            None => i,
+        };
+        let end = match t[scan_from..].find(is_path_token_sep) {
+            Some(rel) => scan_from + rel,
+            None => t.len(),
+        };
+        let tok = strip_token_wrappers(&t[i..end]);
+        inspect_path_token(tok, work_dir, work_canon, has_path, has_outside_path);
+        i = end;
     }
 }
 
@@ -1118,6 +1192,172 @@ mod tests {
                 response: "ok".into()
             }
         );
+    }
+
+    #[test]
+    fn inspect_path_str_catches_trailing_outside_paths_after_inside_prefix() {
+        // 先頭が作業ディレクトリ内のパスや file:// でも、後ろに続く外のパス・~・.. をすり抜けさせない
+        let work = PathBuf::from("/w/ta-1");
+        let known = vec!["local_read".to_string()];
+        let bypass_cases = [
+            "/w/ta-1/ok.txt /etc/passwd",
+            "/w/ta-1/a;cat /etc/passwd",
+            "/w/ta-1/a;/etc/passwd",
+            "/w/ta-1/a|/etc/passwd",
+            "/w/ta-1/a||/etc/passwd",
+            "/w/ta-1/a&/etc/passwd",
+            "/w/ta-1/a&&cat /etc/passwd",
+            "/w/ta-1/ok.txt\n/etc/passwd",
+            "file:///w/ta-1/ok.txt /etc/passwd",
+            "file:///w/ta-1/ok.txt file:///etc/passwd",
+            "file:///w/ta-1/ok.txt;file:///etc/passwd",
+            "file:///w/ta-1/ok.txt file://relative/path",
+            "/w/ta-1/ok.txt ~/secret",
+            "/w/ta-1/ok.txt;~",
+            "/w/ta-1/ok.txt ../secret",
+            "/w/ta-1/ok.txt;sub/../../secret",
+            "/w/ta-1/ok.txt;/w/ta-10/secret",
+            "'/w/ta-1/ok.txt';'/etc/passwd'",
+            "/w/ta-1/a;cat '/etc/passwd'",
+            "/w/ta-1/ok.txt $(/etc/passwd)",
+            "/w/ta-1/ok.txt `/etc/passwd`",
+        ];
+
+        for case in bypass_cases {
+            let mut has_path = false;
+            let mut has_outside = false;
+            inspect_path_str(case, &work, None, &mut has_path, &mut has_outside);
+            assert!(has_path, "has_path になるべき: {case}");
+            assert!(has_outside, "外のパスとして検出されるべき: {case}");
+
+            let val = serde_json::json!({
+                "event": "step",
+                "step_index": 1,
+                "status": "DONE",
+                "tool_info": {
+                    "name": "local_read",
+                    "parameters": { "cmd": case }
+                }
+            });
+            let stream = format!(
+                "{val}\n{{\"event\":\"result\",\"status\":\"SUCCESS\",\"response\":\"ok\"}}\n"
+            );
+            let s = parse_str(&stream, &work);
+            assert!(
+                matches!(
+                    classify(&s, true, None, true, &known),
+                    Verdict::ToolViolation(v) if v.outside_path == 1
+                ),
+                "tool_watch で違反になるべき: {case}"
+            );
+        }
+
+        // work_canon 経由で先頭が作業ディレクトリ内でも、後ろの外パスを検出する
+        let canon = PathBuf::from("/private/w/ta-1");
+        let mut has_path = false;
+        let mut has_outside = false;
+        inspect_path_str(
+            "/private/w/ta-1/ok.txt;cat /etc/passwd",
+            &work,
+            Some(&canon),
+            &mut has_path,
+            &mut has_outside,
+        );
+        assert!(has_path && has_outside);
+
+        // 作業ディレクトリ自体に空白がある場合でも、後ろの外パスを検出する
+        let spaced_work = PathBuf::from("/w/my work/ta-1");
+        for case in [
+            "/w/my work/ta-1/ok.txt /etc/passwd",
+            "/w/my work/ta-1/a;cat /etc/passwd",
+            "/w/my work/ta-1/../secret",
+            "file:///w/my work/ta-1/ok.txt file:///etc/passwd",
+        ] {
+            let mut hp = false;
+            let mut ho = false;
+            inspect_path_str(case, &spaced_work, None, &mut hp, &mut ho);
+            assert!(hp && ho, "空白入り work_dir でも外パスを検出するべき: {case}");
+        }
+    }
+
+    #[test]
+    fn inspect_path_str_allows_inside_work_only_and_ordinary_strings() {
+        // 作業ディレクトリの中だけを指す文字列や通常の文は外と誤検知しない
+        let work = PathBuf::from("/w/ta-1");
+        let known = vec!["local_read".to_string()];
+        let inside_cases = [
+            "/w/ta-1",
+            "/w/ta-1/ok.txt",
+            "file:///w/ta-1/ok.txt",
+            "/w/ta-1/a.txt /w/ta-1/b.txt",
+            "file:///w/ta-1/a.txt file:///w/ta-1/b.txt",
+            "/w/ta-1/a.txt;cat /w/ta-1/b.txt",
+            "/w/ta-1/a.txt | grep ok && cat /w/ta-1/b.txt",
+            "/w/ta-1/my file.txt",
+            "/w/ta-1/(draft)/a..b.txt",
+            "'/w/ta-1/a.txt' \"/w/ta-1/b.txt\"",
+            "notes/a.txt ./notes/b.txt",
+            "<div>hello</div>",
+            "<work_dir>/ok.txt",
+            "https://example.com/a?x=1&y=2",
+        ];
+
+        for case in inside_cases {
+            let mut has_path = false;
+            let mut has_outside = false;
+            inspect_path_str(case, &work, None, &mut has_path, &mut has_outside);
+            assert!(!has_outside, "外と誤検知してはいけない: {case}");
+
+            let val = serde_json::json!({
+                "event": "step",
+                "step_index": 1,
+                "status": "DONE",
+                "tool_info": {
+                    "name": "local_read",
+                    "parameters": { "cmd": case }
+                }
+            });
+            let stream = format!(
+                "{val}\n{{\"event\":\"result\",\"status\":\"SUCCESS\",\"response\":\"ok\"}}\n"
+            );
+            let s = parse_str(&stream, &work);
+            assert_eq!(
+                classify(&s, true, None, true, &known),
+                Verdict::Success {
+                    response: "ok".into()
+                },
+                "作業ディレクトリ内のみなので通るべき: {case}"
+            );
+        }
+
+        // work_canon 経由で中だけなら通る
+        let canon = PathBuf::from("/private/w/ta-1");
+        let mut hp = false;
+        let mut ho = false;
+        inspect_path_str(
+            "/private/w/ta-1/a.txt /w/ta-1/b.txt",
+            &work,
+            Some(&canon),
+            &mut hp,
+            &mut ho,
+        );
+        assert!(hp && !ho);
+
+        // 作業ディレクトリ自体に空白があっても中だけなら誤検知しない
+        let spaced_work = PathBuf::from("/w/my work/ta-1");
+        for case in [
+            "/w/my work/ta-1",
+            "/w/my work/ta-1/ok.txt",
+            "file:///w/my work/ta-1/ok.txt",
+            "/w/my work/ta-1/a.txt;/w/my work/ta-1/b.txt",
+            "cat '/w/my work/ta-1/ok.txt'",
+        ] {
+            let mut hp = false;
+            let mut ho = false;
+            inspect_path_str(case, &spaced_work, None, &mut hp, &mut ho);
+            assert!(hp, "has_path になるべき: {case}");
+            assert!(!ho, "空白入り work_dir の中だけなら通るべき: {case}");
+        }
     }
 
     #[test]

@@ -1,0 +1,74 @@
+(version 1)
+(deny default)
+
+(allow process-fork)
+(allow signal (target self))
+(allow sysctl-read)
+(allow system-socket)
+
+(allow process-exec
+  (literal (param "BIN"))
+  (literal "/bin/zsh")
+  (literal "/bin/sh")
+  (literal "/usr/bin/curl")
+  (literal "/usr/bin/python3")
+  (literal "/usr/bin/xcrun")
+  (subpath "/Library/Developer/CommandLineTools/usr/bin")
+  (subpath "/Library/Developer/CommandLineTools/Library/Frameworks")
+  (subpath "/Applications/Xcode.app/Contents/Developer/usr/bin")
+  (subpath "/Applications/Xcode.app/Contents/Developer/Library/Frameworks"))
+
+(allow file-read-metadata)
+
+(allow file-read*
+  (literal "/")
+  (literal (param "BIN"))
+  (literal (param "KEY_FILE"))
+  (subpath (param "SCRIPTS"))
+  (subpath "/System")
+  (subpath "/usr/lib")
+  (subpath "/usr/share")
+  (subpath "/usr/bin")
+  (subpath "/bin")
+  (subpath "/private/etc")
+  (subpath "/private/var/db/timezone")
+  (subpath "/private/var/db/dyld")
+  (literal "/private/var/db/xcode_select_link")
+  (subpath "/Library/Developer/CommandLineTools")
+  (subpath "/Applications/Xcode.app/Contents/Developer")
+  (subpath "/Library/Preferences/Logging")
+  (literal "/Library/Preferences/com.apple.dt.Xcode.plist")
+  (subpath "/dev"))
+
+(allow file-read* file-write*
+  (subpath (param "STATE"))
+  (subpath (param "NOTES")))
+
+(if (param "KB")
+  (allow file-read* (subpath (param "KB"))))
+
+(allow file-write-data
+  (literal "/dev/null")
+  (literal "/dev/tty")
+  (literal "/dev/stdout")
+  (literal "/dev/stderr"))
+(allow file-ioctl (subpath "/dev"))
+
+(allow network-outbound
+  (remote tcp "*:443")
+  (literal "/private/var/run/mDNSResponder"))
+
+(allow mach-lookup
+  (global-name "com.apple.dnssd.service")
+  (global-name "com.apple.trustd")
+  (global-name "com.apple.trustd.agent")
+  (global-name "com.apple.SecurityServer")
+  (global-name "com.apple.ocspd")
+  (global-name "com.apple.networkd")
+  (global-name "com.apple.system.opendirectoryd.libinfo")
+  (global-name "com.apple.system.notification_center")
+  (global-name "com.apple.system.logger")
+  (global-name "com.apple.logd")
+  (global-name "com.apple.diagnosticd")
+  (global-name "com.apple.cfprefsd.daemon")
+  (global-name "com.apple.cfprefsd.agent"))

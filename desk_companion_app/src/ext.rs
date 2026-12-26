@@ -420,6 +420,8 @@ pub struct Gate {
     pub focus: bool,
     /// 2026-11-22: 最後にマイクで話しかけられて答え終えた時刻（ext の時計。Discord の回は数えない。run.rs が入れる）
     pub last_local: Option<i64>,
+    /// 直近の室温イベント（(cold, hot), UNIX 秒）。2 時間有効。
+    room_temp: Option<((bool, bool), i64)>,
 }
 
 impl Gate {
@@ -431,6 +433,7 @@ impl Gate {
             ctx: Vec::new(),
             focus: false,
             last_local: None,
+            room_temp: None,
         }
     }
 
@@ -439,12 +442,24 @@ impl Gate {
         self.ctx.iter().any(|(_, d)| *d)
     }
 
+    /// 直近 2 時間の室温通知から (寒い, 暑い) を返す。
+    pub fn room_climate(&self, now: i64) -> (bool, bool) {
+        self.room_temp
+            .filter(|(_, at)| now.saturating_sub(*at) <= 7200)
+            .map_or((false, false), |(c, _)| c)
+    }
+
     pub fn queued(&self) -> usize {
         self.queue.len()
     }
 
     /// イベントが来た。`last_talk` は最後のやり取り（話しかけに答え終えた・イベントを話し終えた）の時刻（UNIX 秒）。
     pub fn offer(&mut self, ev: ExtEvent, now: i64, last_talk: Option<i64>) -> Option<Verdict> {
+        match ev.kind.as_str() {
+            "temp_low" => self.room_temp = Some(((true, false), now)),
+            "temp_high" => self.room_temp = Some(((false, true), now)),
+            _ => {}
+        }
         if ev.kind == "context" {
             let dark = match ev.value.as_str() {
                 "dark" => true,
@@ -1327,5 +1342,15 @@ mod tests {
         g.last_local = Some(t + 99);
         assert_eq!(g.offer(evk("morning", "x", "normal"), t + 100, None), None);
         assert_eq!(g.offer(evk("return", "長く", "normal"), t + 100, None), None);
+    }
+
+    #[test]
+    fn gate_tracks_recent_room_climate() {
+        let mut g = Gate::new(Policy::default());
+        assert_eq!(g.room_climate(1000), (false, false));
+        let ev = ExtEvent::parse(r#"{"kind":"temp_low","value":"15","entity":"sensor.room","fallback":"寒いね"}"#).unwrap();
+        let _ = g.offer(ev, 1000, None);
+        assert_eq!(g.room_climate(2000), (true, false));
+        assert_eq!(g.room_climate(9000), (false, false));
     }
 }

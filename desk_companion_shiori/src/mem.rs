@@ -129,10 +129,11 @@ fn macos_total_pages(page_size: u64) -> Option<u64> {
     Some(bytes / page_size)
 }
 
-/// 今の空き（`vm_stat`。失敗したら `memory_pressure`）。
-pub fn macos_mem_stats() -> Option<MemStats> {
-    for cmd in ["vm_stat", "memory_pressure"] {
-        let o = Command::new(cmd).output().ok()?;
+fn macos_mem_stats_from(cmds: &[&str]) -> Option<MemStats> {
+    for cmd in cmds {
+        let Ok(o) = Command::new(cmd).output() else {
+            continue;
+        };
         if o.stdout.is_empty() {
             continue;
         }
@@ -145,6 +146,11 @@ pub fn macos_mem_stats() -> Option<MemStats> {
         }
     }
     None
+}
+
+/// 今の空き（`vm_stat`。失敗したら `memory_pressure`）。
+pub fn macos_mem_stats() -> Option<MemStats> {
+    macos_mem_stats_from(&["vm_stat", "memory_pressure"])
 }
 
 /// 空き割合（0–100）。取れなければ None。
@@ -292,5 +298,50 @@ System-wide memory free percentage: 15%
         let _ = macos_mem_stats();
         let _ = memory_is_tight(0, 0);
         let _ = memory_is_tight(10, 0);
+    }
+
+    #[test]
+    fn macos_mem_stats_falls_back_when_first_cmd_cannot_spawn() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let d = std::env::temp_dir().join(format!("shiori-mem-fallback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+
+        let pressure_out = d.join("pressure.txt");
+        std::fs::write(&pressure_out, PRESSURE).unwrap();
+
+        let fake_pressure = d.join("fake-memory-pressure");
+        std::fs::write(
+            &fake_pressure,
+            format!("#!/bin/sh\ncat {}\n", pressure_out.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_pressure, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let empty_cmd = d.join("empty-cmd");
+        std::fs::write(&empty_cmd, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&empty_cmd, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let missing1 = d.join("no-such-vm-stat").display().to_string();
+        let missing2 = d.join("no-such-memory-pressure").display().to_string();
+        let fake_pressure_s = fake_pressure.display().to_string();
+        let empty_cmd_s = empty_cmd.display().to_string();
+
+        // 1 つ目が起動できなくても 2 つ目を試して値を取る
+        let st = macos_mem_stats_from(&[&missing1, &fake_pressure_s]).unwrap();
+        assert_eq!(st.pages_total, Some(2_097_152));
+        assert_eq!(st.pages_free, 9259);
+        assert_eq!(st.available_mb(), 2915);
+        assert_eq!(st.available_pct(), Some(8));
+
+        // 1 つ目が空出力でも 2 つ目にフォールバックする
+        let st = macos_mem_stats_from(&[&empty_cmd_s, &fake_pressure_s]).unwrap();
+        assert_eq!(st.available_pct(), Some(8));
+
+        // どちらも起動できないときは None
+        assert!(macos_mem_stats_from(&[&missing1, &missing2]).is_none());
+
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

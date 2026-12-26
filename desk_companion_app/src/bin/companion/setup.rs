@@ -145,6 +145,7 @@ pub fn make_voice(
 ) -> Box<dyn VoiceSource> {
     if let Some((launcher, caption)) = irodori {
         let split_min = opts.split_min_chars.max(1);
+        let split_comma = opts.split_comma;
         let first_min = opts.first_split_min;
         let mut v = IrodoriVoice::spawn_with(launcher, caption, opts.clone()).unwrap_or_else(|e| {
             log.line(e);
@@ -171,7 +172,7 @@ pub fn make_voice(
         } else {
             Box::new(v)
         };
-        let mut s = SentenceSplit::new(v, split_min, true);
+        let mut s = SentenceSplit::new(v, split_min, split_comma);
         s.first_min_chars = first_min;
         s.join = join;
         return Box::new(s);

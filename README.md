@@ -9,12 +9,12 @@
 
 - **ローカル完結の音声パイプライン**
   - **聞く（ASR）**: マイク入力の区間検出（VAD）・呼びかけワード判定・割り込み（`--barge-in`、既定オフ）・聞き取り補正（`--asr-fix` / `--heard-doubt`）。音声認識には `speech.cpp` + `Haas-ja-v1.0` を動的ロード。
-  - **考える（LLM）**: ローカル `llama-server`（例: Gemma 4）へのストリーミング応答、文単位での先行発話、条件付き LoRA、トーン切り替え（`--tone gentle|normal|spicy`）。
-  - **話す（TTS）**: `Irodori-TTS` 仲立ちスクリプト（Python）による音声合成（利用不可時は macOS 標準音声へフォールバック）。音声データはメモリ上のみで扱い、ファイルに書き出しません。
+  - **考える（LLM）**: ローカル `llama-server`（例: Gemma 4）へのストリーミング応答、文単位での先行発話、条件付き LoRA、トーン切り替え（`--tone gentle|normal|spicy`）、計画の前提指摘（`--plan-critique`、既定オフ）。
+  - **話す（TTS）**: `Irodori-TTS` 仲立ちスクリプト（Python）による音声合成（末尾ノイズ除去 `--tail-clean`・文間ポーズ `IRODORI_SENT_GAP_MS` 対応、利用不可時は macOS 標準音声へフォールバック）。音声データはメモリ上のみで扱い、ファイルに書き出しません。
 - **長期記憶と日記**
   - 会話の日次要約、週次・月次ロールアップ、語による想起（`--memory-recall`）、声での「今のは忘れて」、Obsidian 連携の日記生成（`--memory-dream`）、印象・話題インデックス、日をまたぐ機嫌（`--memory-mood`）、ブラウザ向け `/memory` ページ。
 - **自分から話しかける仕組み & アドオン群（すべて既定オフ）**
-  - ポモドーロ、声のタイマー、夜のお薬リマインダー、声でのスケジュール変更、朝のラジオ一言、夜のふりかえり、おやすみモード、天気予報（気象庁）、裏での調べもの（Wikipedia / Gemini Google 検索グラウンディング）。
+  - ポモドーロ、声のタイマー、夜のお薬リマインダー、声でのスケジュール変更、朝のラジオ一言、夜のふりかえり、おやすみモード、天気予報（気象庁）、裏での調べもの（Wikipedia / Gemini Google 検索グラウンディング・sandbox 実行・ローカル知識ベース `GEMINI_SEARCH_KB`）、オンデマンド部屋カメラ見守り（`--room-cam` / `--room-watch`）。
   - Unix ソケット経由の独立アドオン: `ha-bridge`（Home Assistant）、`cal-bridge`（ICS カレンダー）、`mail-bridge`（Maildir / IMAP）、`ticker-bridge`（株価 / AI 利用枠）、`app-bridge`（前面アプリ利用時間）、`discord-bridge`（Discord 通話 / チャット）、`task-runner` / `task-cal` / `agent-notify` / `gemini-search`、`ble-meter`（SwitchBot CO2）。
 - **オプショナル Live2D 表示拡張（`--features live2d`）**
   - 利用者が用意した公式 Cubism Core ライブラリと `.moc3` モデルを動的ロードし、CPU ラスタライザ・口パク・表情・仕草・背景切替・ブラウザ配信（`--web-view`）に対応。

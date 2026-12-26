@@ -8,7 +8,31 @@
 use desk_companion_bridge::{Clock, Sink};
 use desk_companion_ha::{config, ha, rules::Engine, token, ws};
 use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+
+static STOP: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_signal(_sig: i32) {
+    STOP.store(true, Ordering::Relaxed);
+}
+
+#[cfg(unix)]
+fn install_signal_handlers() {
+    extern "C" {
+        fn signal(sig: i32, handler: usize) -> usize;
+    }
+    const SIGINT: i32 = 2;
+    const SIGTERM: i32 = 15;
+    // SAFETY: `on_signal` only stores to an `AtomicBool` (async-signal-safe).
+    unsafe {
+        signal(SIGINT, on_signal as *const () as usize);
+        signal(SIGTERM, on_signal as *const () as usize);
+    }
+}
+
+#[cfg(not(unix))]
+fn install_signal_handlers() {}
 
 fn log(t0: Instant, m: &str) {
     desk_companion_bridge::log("ha-bridge", t0, m);
@@ -150,8 +174,13 @@ fn main() {
     }
     let poll_ms = if c_speed > 1.0 { 20 } else { 200 };
     let mut backoff = cfg.backoff_min_s;
+    install_signal_handlers();
     let mut fires = 0usize;
     loop {
+        if STOP.load(Ordering::Relaxed) {
+            log(t0, &format!("合図を受けて終わる（出した数 {fires}）"));
+            break;
+        }
         let res = (|| -> Result<(), String> {
             let addr = (host.as_str(), port)
                 .to_socket_addrs()
@@ -169,6 +198,9 @@ fn main() {
             let mut last_rx = Instant::now();
             let mut last_ping = Instant::now();
             loop {
+                if STOP.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
                 let now = unix_now();
                 for g in engines.iter_mut() {
                     if let Some(f) = g.tick(now) {
@@ -244,7 +276,14 @@ fn main() {
                 &format!("切れた: {e}。{backoff:.1} 秒後につなぎ直す（出した数 {fires}）"),
             );
         }
-        std::thread::sleep(Duration::from_secs_f64(backoff));
+        if STOP.load(Ordering::Relaxed) {
+            log(t0, &format!("合図を受けて終わる（出した数 {fires}）"));
+            break;
+        }
+        let until = Instant::now() + Duration::from_secs_f64(backoff);
+        while Instant::now() < until && !STOP.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
         backoff = (backoff * 2.0).min(cfg.backoff_max_s);
     }
 }

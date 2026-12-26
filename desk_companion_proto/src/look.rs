@@ -171,3 +171,32 @@ pub enum Framing {
     Full,
     Upper(f32),
 }
+
+/// 休憩・うとうと・居眠り・寝起きなどのくつろぎ状態。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LunaRestState {
+    #[default]
+    Awake,
+    Resting,
+    Dozing,
+    Sleeping,
+    WakingUp,
+    Busted,
+}
+
+impl LunaRestState {
+    pub fn label(self) -> &'static str {
+        match self {
+            LunaRestState::Awake => "起きている",
+            LunaRestState::Resting => "休憩",
+            LunaRestState::Dozing => "うとうと",
+            LunaRestState::Sleeping => "居眠り",
+            LunaRestState::WakingUp => "寝起き",
+            LunaRestState::Busted => "見られた（照れ）",
+        }
+    }
+
+    pub fn is_sleeping_like(self) -> bool {
+        matches!(self, LunaRestState::Dozing | LunaRestState::Sleeping)
+    }
+}

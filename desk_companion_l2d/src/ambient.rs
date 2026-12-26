@@ -9,18 +9,21 @@
 //! うなずき・首の傾きの大きさは仮置き。値は物理の前に当てる（`L2dModel::update` の順のまま）。
 
 use crate::emotion::Emotion;
+use crate::rest::{RestPose, BREATH_NORMAL_S};
 use desk_companion_proto::state::MouthShape;
 
 pub const ANGLES: [&str; 3] = ["ParamAngleX", "ParamAngleY", "ParamAngleZ"];
 /// 顔の追いかけ用（物理の入力だけに使われている）
 pub const TRACK: [&str; 3] = ["AngleX", "AngleY", "AngleZ"];
 pub const BODY_X: &str = "ParamBodyAngleX";
+pub const BODY_Y: &str = "ParamBodyAngleY";
 pub const BODY_Z: &str = "ParamBodyAngleZ";
 pub const BREATH: &str = "ParamBreath";
 
 #[derive(Debug, Clone)]
 pub struct Ambient {
     t: f32,
+    breath_phase: f32,
     /// 口の開き（近づけたもの。0〜1）
     open: f32,
     /// 感情での傾き（近づけたもの。[X, Y, Z] 度）
@@ -44,6 +47,7 @@ impl Default for Ambient {
     fn default() -> Self {
         Self {
             t: 0.0,
+            breath_phase: 0.0,
             open: 0.0,
             tilt: [0.0; 3],
             nod_left: 0.0,
@@ -391,8 +395,24 @@ impl Ambient {
         mouth: MouthShape,
         emotion: Emotion,
     ) -> Vec<(&'static str, f32)> {
+        self.step_with_rest(dt, mouth, emotion, None)
+    }
+
+    /// dt 秒進めて、休憩・伸び・居眠り・照れなどの姿勢も重ねた値を返す。
+    pub fn step_with_rest(
+        &mut self,
+        dt: f32,
+        mouth: MouthShape,
+        emotion: Emotion,
+        rest: Option<&RestPose>,
+    ) -> Vec<(&'static str, f32)> {
         let dt = dt.clamp(0.0, 0.1);
         self.t += dt;
+        let breath_period = rest
+            .map(|r| r.breath_period_s.max(1.5))
+            .unwrap_or(BREATH_NORMAL_S);
+        self.breath_phase =
+            (self.breath_phase + std::f32::consts::TAU * dt / breath_period) % std::f32::consts::TAU;
         let a = 1.0 - (-dt / 0.08).exp();
         self.open += (mouth_open(mouth) - self.open) * a;
         let b = 1.0 - (-dt / 0.4).exp();
@@ -401,11 +421,12 @@ impl Ambient {
             *c += (w - *c) * b;
         }
         let t = self.t;
+        let sway_scale = rest.map(|r| r.sway_scale.clamp(0.15, 1.0)).unwrap_or(1.0);
         // 呼吸（重み 0.5 を掛けた大きさ）
         let mut ang = [
-            wave(t, 7.5, 6.5345),
-            wave(t, 4.0, 3.5345),
-            wave(t, 5.0, 5.5345),
+            wave(t, 7.5 * sway_scale, 6.5345),
+            wave(t, 4.0 * sway_scale, 3.5345),
+            wave(t, 5.0 * sway_scale, 5.5345),
         ];
         // 話すときのうなずき（口が開くほど少し下を向く）と、話している間の小さな揺れ
         ang[1] -= 6.0 * self.open;
@@ -442,14 +463,55 @@ impl Ambient {
         for (a, target) in ang.iter_mut().zip(p.head_deg) {
             *a = *a * (1.0 - 0.5 * k) + k * target;
         }
-        let mut v = Vec::with_capacity(20);
+        let idle_w = (1.0 - k).clamp(0.0, 1.0);
+        let mut extra_body_z = 0.0f32;
+        let mut extra_body_y = 0.0f32;
+        let mut extra_breath = 0.0f32;
+        if let Some(rp) = rest {
+            if idle_w > 0.01 {
+                if rp.sleep_depth > 0.01 {
+                    let sd = rp.sleep_depth.clamp(0.0, 1.0) * idle_w;
+                    ang[1] -= 10.0 * sd;
+                    ang[2] += 11.0 * sd;
+                    extra_body_z += 3.0 * sd;
+                }
+                if rp.stretch > 0.01 {
+                    let st = rp.stretch.clamp(0.0, 1.0) * idle_w;
+                    ang[1] += 7.0 * st;
+                    extra_body_y += 9.0 * st;
+                    extra_breath += 0.35 * st;
+                }
+                if rp.shy_hint > 0.01 {
+                    let sh = rp.shy_hint.clamp(0.0, 1.0) * idle_w;
+                    ang[0] -= 7.0 * sh;
+                    ang[2] -= 5.0 * sh;
+                }
+            }
+        }
+        for a in &mut ang {
+            *a = a.clamp(-30.0, 30.0);
+        }
+        let mut v = Vec::with_capacity(24);
         for ((p_id, q_id), a) in ANGLES.into_iter().zip(TRACK).zip(ang) {
             v.push((p_id, a));
             v.push((q_id, a));
         }
-        v.push((BODY_X, wave(t, 2.0, 15.5345) + 0.3 * ang[0]));
-        v.push((BODY_Z, wave(t, 1.5, 7.3) + 0.3 * ang[2] + k * p.body_z_off));
-        v.push((BREATH, 0.5 + wave(t, 0.5, 3.2345)));
+        v.push((
+            BODY_X,
+            (wave(t, 2.0 * sway_scale, 15.5345) + 0.3 * ang[0]).clamp(-30.0, 30.0),
+        ));
+        v.push((
+            BODY_Z,
+            (wave(t, 1.5 * sway_scale, 7.3) + 0.3 * ang[2] + k * p.body_z_off + extra_body_z)
+                .clamp(-30.0, 30.0),
+        ));
+        if extra_body_y.abs() > 1e-4 {
+            v.push((BODY_Y, extra_body_y.clamp(-30.0, 30.0)));
+        }
+        v.push((
+            BREATH,
+            (0.5 + 0.5 * self.breath_phase.sin() + extra_breath).clamp(0.0, 1.0),
+        ));
         if k > 0.01 {
             v.push((EYE_BALL[0], k * p.eyes[0]));
             v.push((EYE_BALL[1], k * p.eyes[1]));
@@ -470,6 +532,20 @@ impl Ambient {
             push_extra(&mut v, MOUTH_PUCKER, p.mouth_pucker);
             push_extra(&mut v, CHEEK_PUFF, p.cheek_puff);
             push_extra(&mut v, MOUTH_PRESS, p.mouth_press);
+        } else if let Some(rp) = rest {
+            if rp.shy_hint > 0.01 {
+                let sh = rp.shy_hint.clamp(0.0, 1.0);
+                v.push((EYE_BALL[0], (-0.55 * sh).clamp(-1.0, 1.0)));
+                v.push((EYE_BALL[1], (-0.15 * sh).clamp(-1.0, 1.0)));
+            }
+            if rp.pout_hint > 0.01 && mouth == MouthShape::Closed {
+                let pt = rp.pout_hint.clamp(0.0, 1.0);
+                for id in BROW_ANGLES {
+                    v.push((id, (-0.65 * pt).clamp(-1.0, 1.0)));
+                }
+                v.push((MOUTH_PUCKER, (0.8 * pt).clamp(0.0, 1.0)));
+                v.push((CHEEK_PUFF, (0.45 * pt).clamp(0.0, 1.0)));
+            }
         }
         v
     }
@@ -610,7 +686,9 @@ mod tests {
         for &(id, x) in v {
             let ok = match id {
                 "ParamAngleX" | "ParamAngleY" | "ParamAngleZ" | "AngleX" | "AngleY" | "AngleZ"
-                | "ParamBodyAngleX" | "ParamBodyAngleZ" => (-30.0..=30.0).contains(&x),
+                | "ParamBodyAngleX" | "ParamBodyAngleY" | "ParamBodyAngleZ" => {
+                    (-30.0..=30.0).contains(&x)
+                }
                 "ParamBreath" | BROW_INNER_UP | "LEyeSquint" | "REyeSquint" | MOUTH_PUCKER
                 | CHEEK_PUFF => (0.0..=1.0).contains(&x),
                 "ParamEyeBallX" | "ParamEyeBallY" | "ParamBrowLAngle" | "ParamBrowRAngle"
@@ -863,5 +941,27 @@ mod tests {
             assert!(a.thinking_weight() < 0.01);
             assert_no_face_params_at_rest(&prev);
         }
+    }
+
+    #[test]
+    fn rest_pose_drives_sleep_stretch_and_pout_safely() {
+        let mut a = Ambient::default();
+        let st = RestPose {
+            stretch: 0.9,
+            ..RestPose::default()
+        };
+        let v = a.step_with_rest(1.0 / 60.0, MouthShape::Closed, Emotion::Calm, Some(&st));
+        check_model_ranges(&v);
+        assert!(val(&v, BODY_Y) > 5.0);
+
+        let pout = RestPose {
+            pout_hint: 0.8,
+            ..RestPose::default()
+        };
+        let v_p = a.step_with_rest(1.0 / 60.0, MouthShape::Closed, Emotion::Calm, Some(&pout));
+        check_model_ranges(&v_p);
+        assert!(val(&v_p, MOUTH_PUCKER) > 0.3);
+        let v_talk = a.step_with_rest(1.0 / 60.0, MouthShape::A, Emotion::Calm, Some(&pout));
+        assert!(opt_val(&v_talk, MOUTH_PUCKER).is_none());
     }
 }

@@ -22,3 +22,4 @@ pub mod params;
 pub mod physics;
 pub mod raster;
 pub mod react;
+pub mod rest;

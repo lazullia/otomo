@@ -16,7 +16,7 @@
 | `discord-bridge.md` | Discord ボイス / テキスト連携（`discord-bridge`） |
 | `task-cal.md` | `task-runner` の作業状態を Google カレンダーへ反映（`task-cal`） |
 | `agent-notify.md` | AI エージェントの hooks から確認待ち・完了を通知（`agent-notify`） |
-| `gemini-search.md` | Gemini API の Google 検索グラウンディング委譲（`gemini-search`・`--delegate-auto`） |
+| `gemini-search.md` | Gemini API の Google 検索グラウンディング委譲（`gemini-search`・`--delegate-auto`・手元の控え） |
 | `ble-meter.md` | SwitchBot CO2 センサーの BLE 読み取り（`ble-meter`、macOS Swift） |
 | `radio-briefing-r55.md`・`grokbot-digest-r109.md`・`evening-recap-r155.md` | 朝のラジオ一言・ダイジェスト・夜のふりかえり |
 | `shiori-night-r166.md` | 夜間の話題区切り（`shiori-bert-jp` / candle） |

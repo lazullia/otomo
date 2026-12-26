@@ -18,6 +18,7 @@ pub(super) struct Think<'a> {
     pub notice: &'a mut Option<Vec<(String, String)>>,
     pub ext_now: &'a mut Option<crate::ext::ExtEvent>,
     pub digest_tail: &'a mut Option<String>,
+    pub dg_tail: &'a mut Option<String>,
     pub story_now: &'a mut bool,
     pub cut_now: &'a mut bool,
     pub stale_replies: &'a mut usize,
@@ -48,6 +49,7 @@ pub(super) fn step(x: Think<'_>) -> Flow {
         notice,
         ext_now,
         digest_tail,
+        dg_tail,
         story_now,
         cut_now,
         stale_replies,
@@ -166,6 +168,9 @@ pub(super) fn step(x: Think<'_>) -> Flow {
             if let Some(t) = digest_tail.take() {
                 reply.push_str(&t);
             }
+        }
+        if let Some(t) = dg_tail.take() {
+            reply.push_str(&t);
         }
         // r48: 返事をしたターンだけを保存（知らせ・イベントは保存しない）
         if notice.is_none() && ext_now.is_none() && !*story_now {

@@ -575,6 +575,9 @@ pub struct WakeGate {
     /// Discord のチャットの回か（既定は `discord_audio::chat_turn`）。書いた文なので、呼びかけなしで答える
     pub in_chat: fn() -> bool,
     state: State,
+    /// 2026-12-03: 聞き直しで拾った呼びかけだけで黙って開けた窓か。この窓では短い文（`RETRY_MAX_CHARS` 字まで。
+    /// 相づち・笑い・「ありがとう」など）を捨てる（生活音が「ルナ」に寄って開いた窓に、そばの話し声で返事をしていた）
+    quiet: bool,
     /// 2026-11-22: 前の返事と、返事を選ぶ乱数の種・地域の時差（秒）
     last_reply: Option<String>,
     rng: u64,
@@ -589,6 +592,7 @@ impl WakeGate {
             in_call: crate::discord_audio::alone_in_call,
             in_chat: crate::discord_audio::chat_turn,
             state: State::Idle,
+            quiet: false,
             last_reply: None,
             rng: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -625,6 +629,7 @@ impl WakeGate {
         if (self.in_chat)() {
             return;
         }
+        self.quiet = false;
         self.state = if listening {
             State::Open(now + self.cfg.window_ms)
         } else {
@@ -633,6 +638,7 @@ impl WakeGate {
     }
 
     pub fn close(&mut self) {
+        self.quiet = false;
         self.state = State::Idle;
     }
 
@@ -641,7 +647,15 @@ impl WakeGate {
             return false;
         }
         self.state = State::Pending(self.cfg.window_ms);
+        self.quiet = true;
         true
+    }
+
+    /// 2026-12-03: 黙って開けた窓の中で、呼びかけの無い短い文か（捨てる）
+    fn quiet_short(&self, text: &str) -> bool {
+        self.quiet
+            && matches!(self.state, State::Open(_))
+            && normalize(text).chars().count() <= RETRY_MAX_CHARS
     }
 
     /// r76: 割り込みのとき。窓がまだなら今から `window_ms` 開ける（オーナーの回答 Q2「受け付けてよい」）。開けたら true。
@@ -649,6 +663,7 @@ impl WakeGate {
         if !self.on || matches!(self.state, State::Open(_)) {
             return false;
         }
+        self.quiet = false;
         self.state = State::Open(now + self.cfg.window_ms);
         true
     }
@@ -666,6 +681,7 @@ impl WakeGate {
     pub fn tick(&mut self, now: u64, in_speech: bool) -> bool {
         if let State::Open(until) = self.state {
             if now > until && !in_speech {
+                self.quiet = false;
                 self.state = State::Idle;
                 return true;
             }
@@ -706,7 +722,7 @@ impl WakeGate {
         match match_wake(&self.cfg, text) {
             Match::Wake { rest, .. } if rest.is_empty() => None,
             Match::Wake { rest, .. } => Some(rest),
-            Match::No if open => Some(text.to_string()),
+            Match::No if open && !self.quiet_short(text) => Some(text.to_string()),
             Match::No => None,
         }
     }
@@ -728,6 +744,9 @@ impl WakeGate {
                 Match::Wake { rest, .. } => Decision::Answer {
                     text: rest,
                     how: "窓の中（呼びかけを含む）",
+                },
+                Match::No if !in_call && self.quiet_short(text) => Decision::Discard {
+                    chars: normalize(text).chars().count(),
                 },
                 Match::No => Decision::Answer {
                     text: text.to_string(),
@@ -767,8 +786,14 @@ impl WakeGate {
         // チャットの回は家の聞き取りの窓を開けない（出先で書いたあとに、家のマイクが呼びかけなしで聞かないように）
         match d {
             _ if in_chat => {}
-            Decision::WakeOnly => self.state = State::Pending(self.cfg.window_ms),
-            Decision::Answer { .. } => self.follow(),
+            Decision::WakeOnly => {
+                self.quiet = false;
+                self.state = State::Pending(self.cfg.window_ms)
+            }
+            Decision::Answer { .. } => {
+                self.quiet = false;
+                self.follow()
+            }
             // 窓の外で捨てたときは状態を変えない（窓の中では捨てない）
             Decision::Discard { .. } => {}
         }
@@ -1396,6 +1421,48 @@ mod tests {
         assert_eq!(c.apply_file_text("retry_reply = maybe\n").len(), 1);
         assert!(c.apply_file_text("retry_reply = quiet\n").is_empty());
         assert!(c.retry_quiet);
+    }
+
+    /// 2026-12-03: 黙って開けた窓では、短い文（相づち・笑い）を捨てて窓は開けたまま。長い文・呼びかけは受ける
+    #[test]
+    fn quiet_window_drops_short_plain_text() {
+        let mut g = WakeGate::new(WakeCfg::default(), true);
+        g.in_call = || false;
+        g.in_chat = || false;
+        assert_eq!(g.judge("ルナ"), Decision::WakeOnly);
+        assert!(g.quiet_wake(true, false));
+        g.on_listen(1_000);
+        for t in ["うん。", "フッ", "ありがとう!", "ちょっと。", "すみません"] {
+            assert!(matches!(g.judge(t), Decision::Discard { .. }), "{t}");
+            assert_eq!(g.peek(t), None, "{t}");
+        }
+        assert!(g.hears_plain());
+        assert_eq!(
+            g.judge("今日の天気を教えて"),
+            Decision::Answer { text: "今日の天気を教えて".into(), how: HOW_WINDOW_PLAIN }
+        );
+        // 答えたあとの続きの窓は、いつも通り短い文も受ける
+        g.on_listen(2_000);
+        assert!(matches!(g.judge("うん。"), Decision::Answer { .. }));
+
+        // 黙った窓の中でもう一度「ルナ」と呼ばれたら、ふつうの窓になる
+        let mut g = WakeGate::new(WakeCfg::default(), true);
+        g.in_call = || false;
+        g.in_chat = || false;
+        assert_eq!(g.judge("ルナ"), Decision::WakeOnly);
+        assert!(g.quiet_wake(true, false));
+        g.on_listen(1_000);
+        assert_eq!(g.judge("ルナ"), Decision::WakeOnly);
+        g.on_listen(2_000);
+        assert!(matches!(g.judge("うん。"), Decision::Answer { .. }));
+
+        // ふつうの呼びかけだけの窓では短い文も受ける
+        let mut g = WakeGate::new(WakeCfg::default(), true);
+        g.in_call = || false;
+        g.in_chat = || false;
+        assert_eq!(g.judge("ルナ"), Decision::WakeOnly);
+        g.on_listen(1_000);
+        assert!(matches!(g.judge("うん。"), Decision::Answer { .. }));
     }
 
     #[test]

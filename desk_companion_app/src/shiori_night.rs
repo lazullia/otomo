@@ -11,6 +11,9 @@ use serde_json::json;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+
+type SummarizeFn = Arc<dyn Fn(usize) -> Result<String, String> + Send + Sync>;
+type SaveTopicsFn = Arc<dyn Fn(&str, &str) -> Result<(), String> + Send + Sync>;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -69,7 +72,7 @@ pub struct TestEngine {
     pub free_mb: Option<u64>,
     /// 試験: 処理をこの時間だけ止めて時間切れを起こす。
     pub hang: Duration,
-    pub summarize: Option<Arc<dyn Fn(usize) -> Result<String, String> + Send + Sync>>,
+    pub summarize: Option<SummarizeFn>,
 }
 
 enum JobMsg {
@@ -284,6 +287,7 @@ impl ShioriNight {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn maybe_start(
         &mut self,
         _now: i64,
@@ -557,7 +561,7 @@ fn summarize_topic(summarizer: Option<&Summarizer>, slice: &[(String, String)], 
 /// 記憶への書き口（スレッドへ渡す）。本文は JSON の要約欄だけ。
 #[derive(Clone)]
 pub struct TopicsWriter {
-    inner: Arc<dyn Fn(&str, &str) -> Result<(), String> + Send + Sync>,
+    inner: SaveTopicsFn,
 }
 
 impl TopicsWriter {

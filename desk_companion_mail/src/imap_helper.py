@@ -22,6 +22,9 @@ ALLOWED = [
     re.compile(r"UID FETCH [0-9]{1,20} \(UID BODY\.PEEK\[\]<0\.[0-9]{1,20}>\)"),
 ]
 
+# 通常終了時の logout にも短い上限を付け、止まった接続で終わらないのを防ぐ
+LOGOUT_TIMEOUT = 2
+
 
 class Done(Exception):
     def __init__(self, code):
@@ -41,12 +44,27 @@ def first(m, key):
     return v[-1] if v else None
 
 
-def run(req, imaplib):
+def close_only(m):
+    try:
+        m.shutdown()
+        return
+    except Exception:
+        pass
+    sock = getattr(m, "sock", None)
+    if sock is not None:
+        try:
+            sock.close()
+        except Exception:
+            pass
+
+
+def run(req, imaplib, timed_out=None):
     cmds = req["cmds"]
     if not cmds or not all(isinstance(c, str) and allowed(c) for c in cmds):
         raise Done(8)
     ctx = ssl.create_default_context()
     m = imaplib.IMAP4_SSL(req["host"], int(req["port"]), ssl_context=ctx, timeout=int(req["connect_timeout"]))
+    timed = False
     try:
         try:
             m.login(req["user"], req["password"])
@@ -82,25 +100,53 @@ def run(req, imaplib):
                     got = re.search(rb"UID ([0-9]+)", head)
                     u = got.group(1) if got else uid.encode()
                     out(b"* 0 FETCH (UID " + u + b" BODY[]<0> {" + str(len(body)).encode() + b"}\r\n" + body + b")\r\n")
+    except (Done, socket.timeout, TimeoutError) as e:
+        if isinstance(e, (socket.timeout, TimeoutError)) or e.code == 28:
+            timed = True
+        raise
     finally:
-        try:
-            m.logout()
-        except Exception:
-            pass
+        prev = signal.alarm(0)
+        if timed or (timed_out is not None and timed_out[0]):
+            # 時間切れで抜けたときは止まった接続で logout が再度詰まらないようソケットだけ閉じる
+            close_only(m)
+        else:
+            try:
+                sock = getattr(m, "sock", None)
+                if sock is not None and hasattr(sock, "settimeout"):
+                    try:
+                        sock.settimeout(LOGOUT_TIMEOUT)
+                    except Exception:
+                        pass
+                if prev > 0:
+                    signal.alarm(min(prev, LOGOUT_TIMEOUT))
+                elif timed_out is not None:
+                    signal.alarm(LOGOUT_TIMEOUT)
+                m.logout()
+            except Exception:
+                close_only(m)
+            finally:
+                signal.alarm(0)
 
 
 def main(stdin=None, imaplib=None):
     if imaplib is None:
         import imaplib
+    timed_out = [False]
+
+    def on_alarm(*_):
+        timed_out[0] = True
+        raise Done(28)
+
+    prev_sig = signal.getsignal(signal.SIGALRM)
     try:
         req = json.loads((stdin or sys.stdin).read())
-        signal.signal(signal.SIGALRM, lambda *_: (_ for _ in ()).throw(Done(28)))
+        signal.signal(signal.SIGALRM, on_alarm)
         signal.alarm(int(req["max_time"]))
-        run(req, imaplib)
+        run(req, imaplib, timed_out)
         code = 0
     except Done as d:
         code = d.code
-    except socket.timeout:
+    except (socket.timeout, TimeoutError):
         code = 28
     except socket.gaierror:
         code = 6
@@ -114,6 +160,7 @@ def main(stdin=None, imaplib=None):
         code = 8
     finally:
         signal.alarm(0)
+        signal.signal(signal.SIGALRM, prev_sig)
     sys.stdout.flush()
     return code
 

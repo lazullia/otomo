@@ -28,9 +28,110 @@ pub const ASK_CUES: &[&str] = &[
     "頼んでた",
     "お願いした",
     "教えてもらった",
+    "メモした",
+    "メモしといた",
+    "メモに残した",
 ];
 /// 頼む先の名前（task_ask の `TARGETS` と同じ呼び方）
 pub const NAME_CUES: &[&str] = &["claude", "クロード", "gemini", "ジェミニ", "agy"];
+/// 声でメモ保存を頼む言い方
+const SAVE_CUES: &[&str] = &[
+    "メモしといて",
+    "メモしておいて",
+    "メモにしておいて",
+    "メモに残して",
+    "メモ残して",
+    "メモに保存して",
+    "メモ保存して",
+    "メモ取って",
+    "メモとって",
+    "メモして",
+    "書き留めて",
+    "ノートに保存して",
+    "ノートに残して",
+];
+const SAVE_DONE_AFTER: &[&str] = &["た", "ある", "くれ", "もらっ", "ない", "っけ"];
+const SAVE_TRIM_HEAD: &[&str] = &[
+    "ねえ",
+    "ちょっと",
+    "さっきの",
+    "いまの",
+    "今の",
+    "それ",
+    "これ",
+    "あれ",
+    "その",
+    "この",
+];
+const SAVE_TRIM_TAIL: &[&str] = &["のこと", "の話", "ってやつ", "の件", "を", "は", "って"];
+const MAX_TITLE_CHARS: usize = 24;
+
+/// 聞いた文が「直前の調べものや会話をメモに保存して」という依頼かを判定する。
+pub fn is_save_request(heard: &str) -> bool {
+    let h = crate::wake::normalize(heard);
+    if h.is_empty() {
+        return false;
+    }
+    SAVE_CUES.iter().any(|cue| {
+        let nc = crate::wake::normalize(cue);
+        h.find(&nc).is_some_and(|p| {
+            let after = &h[p + nc.len()..];
+            !SAVE_DONE_AFTER.iter().any(|d| after.starts_with(d))
+        })
+    })
+}
+
+/// 声のメモ保存依頼に具体的な話題名が添えられていれば取り出す（例: 「補助金のことメモしといて」→「補助金」）。
+pub fn extract_save_subject(heard: &str) -> Option<String> {
+    let t: String = heard
+        .chars()
+        .filter(|c| !matches!(c, '。' | '！' | '？' | '!' | '?' | ' ' | '　'))
+        .collect();
+    let (pos, _) = SAVE_CUES
+        .iter()
+        .filter_map(|c| t.find(c).map(|p| (p, *c)))
+        .min_by_key(|(p, c)| (*p, std::cmp::Reverse(c.len())))?;
+    let mut s = t[..pos].trim_matches(|c| c == '、' || c == ',').to_string();
+    loop {
+        let before = s.clone();
+        for h in SAVE_TRIM_HEAD {
+            if let Some(r) = s.strip_prefix(h) {
+                s = r.trim_start_matches('、').to_string();
+            }
+        }
+        for tl in SAVE_TRIM_TAIL {
+            if let Some(r) = s.strip_suffix(tl) {
+                s = r.to_string();
+            }
+        }
+        if s == before {
+            break;
+        }
+    }
+    let cleaned = sanitize_filename_title(&s);
+    (cleaned.chars().count() >= 2).then_some(cleaned)
+}
+
+/// ファイル名として安全な短い件名へ整形する。
+pub fn sanitize_filename_title(raw: &str) -> String {
+    let mut out = String::new();
+    for ch in raw.trim().chars() {
+        if ch.is_control()
+            || matches!(
+                ch,
+                '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\n' | '\r'
+            )
+        {
+            continue;
+        }
+        out.push(ch);
+        if out.chars().count() >= MAX_TITLE_CHARS {
+            break;
+        }
+    }
+    out.trim_matches(|c: char| c.is_whitespace() || c == '.' || c == '、' || c == '。')
+        .to_string()
+}
 
 /// メモ 1 件
 #[derive(Debug, Clone, PartialEq)]
@@ -264,6 +365,81 @@ impl Notes {
             .filter(|n| day_number(&n.date).is_some_and(|d| today - d <= LATEST_DAYS))
     }
 
+    /// 声の依頼で調べもの結果や会話の要点を `{YYYY-MM-DD} {件名}.md` として保存し、一覧を読み直す。
+    /// 戻り値は保存した件名。
+    pub fn save_note(
+        &mut self,
+        date: &str,
+        hhmm: &str,
+        title_hint: &str,
+        who: &str,
+        request: &str,
+        answer: &str,
+    ) -> Result<String, String> {
+        if day_number(date).is_none() {
+            return Err("日付の形が正しくない".into());
+        }
+        let body_text = answer.trim();
+        let req_text = request.trim();
+        if body_text.is_empty() && req_text.is_empty() {
+            return Err("保存する中身が空".into());
+        }
+        let mut title = sanitize_filename_title(title_hint);
+        if title.is_empty() {
+            title = sanitize_filename_title(req_text);
+        }
+        if title.is_empty() {
+            title = "会話メモ".to_string();
+        }
+        fs::create_dir_all(&self.dir)
+            .map_err(|e| format!("メモの置き場を作れない: {e}"))?;
+
+        let mut path = self.dir.join(format!("{date} {title}.md"));
+        let mut suffix = 2u32;
+        while path.exists() && suffix < 100 {
+            path = self.dir.join(format!("{date} {title} ({suffix}).md"));
+            suffix += 1;
+        }
+
+        let who_clean = sanitize(who);
+        let req_clean = sanitize(req_text);
+        let mut md = format!("# {title}\n\n- 日時: {date} {hhmm}\n");
+        if !who_clean.is_empty() {
+            md.push_str(&format!("- 頼んだ先: {who_clean}\n"));
+        }
+        if !req_clean.is_empty() {
+            md.push_str(&format!("- 頼んだこと: {req_clean}\n"));
+        }
+        md.push_str("\n## 答え\n\n");
+        md.push_str(if body_text.is_empty() {
+            req_text
+        } else {
+            body_text
+        });
+        md.push('\n');
+
+        let tmp = self
+            .dir
+            .join(format!(".note-{}.tmp", std::process::id()));
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts
+            .open(&tmp)
+            .map_err(|e| format!("メモの一時ファイルを開けない: {e}"))?;
+        f.write_all(md.as_bytes())
+            .and_then(|_| f.sync_all())
+            .map_err(|e| format!("メモを書けない: {e}"))?;
+        drop(f);
+        fs::rename(&tmp, &path).map_err(|e| format!("メモを配置できない: {e}"))?;
+        self.refresh();
+        Ok(title)
+    }
+
     /// 返事の頼みに入れる塊
     pub fn block_for(&self, heard: &str, today: i64) -> Option<String> {
         let n = self.pick(heard, today)?;
@@ -355,5 +531,64 @@ mod tests {
         assert!(n.refresh());
         assert!(n.is_empty());
         let _ = fs::remove_dir_all(d.parent().unwrap());
+    }
+
+    #[test]
+    fn voice_save_request_and_round_trip() {
+        for q in [
+            "それメモしといて",
+            "今の話メモしておいて",
+            "新規就農の補助金のことメモに残して",
+            "さっきの答え書き留めて",
+        ] {
+            assert!(is_save_request(q), "should match save request: {q}");
+        }
+        for q in [
+            "前にメモしたやつ何だっけ",
+            "メモ帳どこだっけ",
+            "補助金調べて",
+            "おはよう",
+        ] {
+            assert!(!is_save_request(q), "should NOT match save request: {q}");
+        }
+        assert_eq!(
+            extract_save_subject("さっきの新規就農の補助金のことメモに残して").as_deref(),
+            Some("新規就農の補助金")
+        );
+        assert_eq!(extract_save_subject("それメモしといて"), None);
+
+        let d = tmp("save");
+        let mut n = Notes::open(&d);
+        let t1 = n
+            .save_note(
+                "2026-12-02",
+                "21:10",
+                "新規就農/補助金?",
+                "調べもの",
+                "新規就農の補助金はいくら？",
+                "就農準備資金は年間150万円。\n出典: maff.go.jp",
+            )
+            .unwrap();
+        assert_eq!(t1, "新規就農補助金");
+        assert_eq!(n.len(), 1);
+        // 同じ件名でも (2).md で上書きせず保存できる
+        let t2 = n
+            .save_note(
+                "2026-12-02",
+                "21:15",
+                "新規就農補助金",
+                "会話メモ",
+                "販路の計画",
+                "直売所とネット販売を並行する",
+            )
+            .unwrap();
+        assert_eq!(t2, "新規就農補助金");
+        assert_eq!(n.len(), 2);
+
+        let block = n
+            .block_for("さっきメモした新規就農補助金って何だっけ", day("2026-12-02"))
+            .unwrap();
+        assert!(block.contains("新規就農補助金"), "{block}");
+        let _ = fs::remove_dir_all(&d);
     }
 }

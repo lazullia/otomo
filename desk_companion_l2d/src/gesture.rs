@@ -66,15 +66,107 @@ enum HandState {
 /// 猫じゃらしの間（秒）。退屈なあいだ、`FOXTAIL_EVERY_S` ごとに `FOXTAIL_HOLD_S` だけ遊ぶ
 pub const FOXTAIL_EVERY_S: f32 = 240.0;
 pub const FOXTAIL_HOLD_S: f32 = 7.0;
+pub const TEASE_CYCLE_S: f32 = 6.0;
+const TEASE_EASE_S: f32 = 0.6;
+const WRIST: (&str, f32, f32) = ("Param42", -0.59, 0.27);
+const FOREARM: (&str, f32, f32) = ("Param41", -0.77, 0.0);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tease {
+    Sway,
+    Dangle,
+    Flick,
+    Still,
+}
+
+impl Tease {
+    pub fn at(t: f32) -> Tease {
+        let c = t.rem_euclid(TEASE_CYCLE_S);
+        if c < 2.8 {
+            Tease::Sway
+        } else if c < 4.4 {
+            Tease::Dangle
+        } else if c < 4.8 {
+            Tease::Flick
+        } else {
+            Tease::Still
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Tease::Sway => "振る",
+            Tease::Dangle => "垂らす",
+            Tease::Flick => "上げる",
+            Tease::Still => "止める",
+        }
+    }
+}
+
+fn keyed(t: f32, keys: &[(f32, f32)]) -> f32 {
+    let Some(first) = keys.first() else { return 0.0 };
+    if t <= first.0 {
+        return first.1;
+    }
+    for w in keys.windows(2) {
+        let ((t0, v0), (t1, v1)) = (w[0], w[1]);
+        if t <= t1 {
+            let k = ((t - t0) / (t1 - t0).max(1e-4)).clamp(0.0, 1.0);
+            let k = k * k * (3.0 - 2.0 * k);
+            return v0 + (v1 - v0) * k;
+        }
+    }
+    keys.last().map_or(0.0, |k| k.1)
+}
+
+pub fn tease_offsets(t: f32) -> (f32, f32) {
+    use std::f32::consts::TAU;
+    let c = t.rem_euclid(TEASE_CYCLE_S);
+    let win = keyed(c, &[(0.0, 0.3), (0.3, 1.0), (2.4, 1.0), (2.9, 0.0), (5.6, 0.0), (6.0, 0.3)]);
+    let sway = 0.22 * (TAU * c / 1.1).sin() * win;
+    let dip = keyed(
+        c,
+        &[(2.6, 0.0), (3.2, -0.30), (4.4, -0.30), (4.62, 0.22), (5.2, 0.22), (6.0, 0.0)],
+    );
+    let jig = if (3.2..4.4).contains(&c) {
+        0.04 * (TAU * c / 0.3).sin()
+    } else {
+        0.0
+    };
+    (sway + dip + jig, 0.5 * dip)
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct Gestures {
     clips: Vec<(Hand, Clip, Clip)>,
     hand: Option<HandState>,
     flash: Option<(EyeFlash, f32)>,
-    /// 退屈な間の秒（猫じゃらしの間を数える）と、遊んでいる残り
     bored_s: f32,
     play_left: f32,
+    tease_s: Option<f32>,
+    cat_caught: bool,
+    tug_t: f32,
+    tease_cycle: u32,
+    tease_rate: f32,
+    tease_amp: f32,
+    rng: u64,
+}
+
+fn next_rng(s: &mut u64) -> f32 {
+    let mut x = if *s == 0 { 0x6765_7374_7572_6531 } else { *s };
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    *s = x;
+    ((x >> 32) as u32) as f32 / (u32::MAX as f32 + 1.0)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    Rest,
+    In,
+    Hold,
+    Out,
 }
 
 impl Gestures {
@@ -104,6 +196,43 @@ impl Gestures {
             Some(HandState::In(h, _) | HandState::Hold(h) | HandState::Out(h, _)) => h,
             _ => Hand::Rest,
         }
+    }
+
+    pub fn stage(&self) -> (Hand, Stage) {
+        match self.hand {
+            Some(HandState::In(h, _)) => (h, Stage::In),
+            Some(HandState::Hold(h)) => (h, Stage::Hold),
+            Some(HandState::Out(h, _)) => (h, Stage::Out),
+            _ => (Hand::Rest, Stage::Rest),
+        }
+    }
+
+    pub fn play(&mut self, secs: f32) {
+        if self.clip(Hand::Foxtail).is_some() {
+            self.play_left = self.play_left.max(secs);
+            self.bored_s = 0.0;
+        }
+    }
+
+    pub fn stop_play(&mut self) {
+        self.play_left = 0.0;
+        self.bored_s = 0.0;
+        self.cat_caught = false;
+    }
+
+    pub fn set_cat_caught(&mut self, caught: bool) {
+        self.cat_caught = caught;
+        if !caught {
+            self.tug_t = 0.0;
+        }
+    }
+
+    pub fn playing(&self) -> bool {
+        self.play_left > 0.0
+    }
+
+    pub fn tease(&self) -> Option<(Tease, f32)> {
+        self.tease_s.map(|t| (Tease::at(t), t))
     }
 
     fn clip(&self, h: Hand) -> Option<&(Hand, Clip, Clip)> {
@@ -202,6 +331,40 @@ impl Gestures {
                 if let Some(c) = self.clip(h) {
                     c.1.push(c.1.duration, &mut out);
                 }
+                if h == Hand::Foxtail && want == Hand::Rest {
+                    if self.tease_rate <= 0.0 {
+                        self.tease_rate = 1.0;
+                        self.tease_amp = 1.0;
+                    }
+                    let (t, dw, df) = if self.cat_caught {
+                        let cur = self.tease_s.unwrap_or(0.0);
+                        self.tug_t += dt;
+                        let (bw, bf) = tease_offsets(cur);
+                        let tug = 0.035 * (std::f32::consts::TAU * self.tug_t / 0.42).sin();
+                        (cur, bw * 0.75 + tug, bf * 0.75 + tug * 0.4)
+                    } else {
+                        let step = dt * self.tease_rate;
+                        let t = self.tease_s.map_or(0.0, |t| t + step);
+                        let cyc = (t / TEASE_CYCLE_S).floor() as u32;
+                        if cyc != self.tease_cycle {
+                            self.tease_cycle = cyc;
+                            self.tease_rate = 0.85 + 0.33 * next_rng(&mut self.rng);
+                            self.tease_amp = 0.82 + 0.30 * next_rng(&mut self.rng);
+                        }
+                        let (w0, f0) = tease_offsets(t);
+                        (t, w0 * self.tease_amp, f0 * self.tease_amp)
+                    };
+                    self.tease_s = Some(t);
+                    let env = (t.max(self.tug_t) / TEASE_EASE_S)
+                        .min(self.play_left.max(0.0) / TEASE_EASE_S);
+                    let env = env.clamp(0.0, 1.0);
+                    for ((id, lo, hi), d) in [(WRIST, dw), (FOREARM, df)] {
+                        let b = out.iter().rev().find(|(k, _)| *k == id).map_or(0.0, |x| x.1);
+                        out.push((id, (b + d * env).clamp(lo, hi)));
+                    }
+                } else {
+                    self.tease_s = None;
+                }
             }
             HandState::Out(h, t) => {
                 if let Some(c) = self.clip(h) {
@@ -209,6 +372,14 @@ impl Gestures {
                 }
             }
             HandState::Rest => {}
+        }
+        if !matches!(st, HandState::Hold(Hand::Foxtail)) {
+            self.tease_s = None;
+            self.tease_cycle = 0;
+            self.tease_rate = 1.0;
+            self.tease_amp = 1.0;
+            self.cat_caught = false;
+            self.tug_t = 0.0;
         }
         out
     }
@@ -320,5 +491,50 @@ mod tests {
         run(&mut g, 3.0, Hand::Rest, false);
         run(&mut g, FOXTAIL_EVERY_S - 5.0, Hand::Rest, true);
         assert_eq!(g.hand(), Hand::Rest);
+    }
+
+    #[test]
+    fn play_starts_now_and_teases_within_range() {
+        let mut g = Gestures::with_clips(vec![(
+            Hand::Foxtail,
+            clip("Param42", 0.0, 0.1),
+            clip("Param42", 0.1, 0.0),
+        )]);
+        g.play(20.0);
+        run(&mut g, 1.5, Hand::Rest, true);
+        assert_eq!(g.stage(), (Hand::Foxtail, Stage::Hold));
+        let mut seen = Vec::new();
+        let mut phases = Vec::new();
+        for _ in 0..(TEASE_CYCLE_S * 30.0) as usize {
+            let v = g.step(1.0 / 30.0, Hand::Rest, true);
+            let w = val(&v, "Param42").unwrap();
+            assert!((-0.59..=0.27).contains(&w), "{w}");
+            let f = val(&v, "Param41").unwrap();
+            assert!((-0.77..=0.0).contains(&f), "{f}");
+            seen.push(w);
+            let p = g.tease().unwrap().0;
+            if phases.last() != Some(&p) {
+                phases.push(p);
+            }
+        }
+        let lo = seen.iter().cloned().fold(f32::MAX, f32::min);
+        let hi = seen.iter().cloned().fold(f32::MIN, f32::max);
+        assert!(hi - lo > 0.3, "{lo} {hi}");
+        assert!(phases.contains(&Tease::Sway) && phases.contains(&Tease::Flick));
+        run(&mut g, 1.0, Hand::Finger, false);
+        assert_eq!(g.tease(), None);
+    }
+
+    #[test]
+    fn tease_offsets_are_continuous() {
+        let mut prev = tease_offsets(0.0);
+        let mut t = 0.0;
+        while t < TEASE_CYCLE_S * 2.0 {
+            t += 0.01;
+            let now = tease_offsets(t);
+            assert!((now.0 - prev.0).abs() < 0.05, "{t} {:?} {:?}", prev, now);
+            assert!((now.1 - prev.1).abs() < 0.05, "{t}");
+            prev = now;
+        }
     }
 }

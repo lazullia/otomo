@@ -21,12 +21,14 @@ pub(super) struct Wait<'a> {
     pub cut_now: &'a mut bool,
     pub listen_bc_play: &'a mut Option<crate::audio_out::Playback>,
     pub last_talk_end: u64,
+    pub last_voice_warm: &'a mut Option<u64>,
     pub dg_ready: &'a mut Option<crate::delegate::Found>,
     pub dg_asked: &'a mut Option<(crate::delegate::Found, u64)>,
     pub dg_want: &'a mut Option<(u64, String)>,
     pub dg_from_probe: &'a mut bool,
     pub pomo_now: &'a mut Option<&'static str>,
     pub digest_tail: &'a mut Option<String>,
+    pub dg_tail: &'a mut Option<String>,
     pub bc_wake: &'a mut bool,
     pub bc_first_seq: &'a mut Option<u64>,
     pub bc_wait: &'a mut Option<desk_companion_proto::audio::AudioBuffer>,
@@ -57,6 +59,8 @@ pub(super) struct Wait<'a> {
     pub script_busy: bool,
     pub draining: Option<u64>,
     pub touch_due: &'a mut Option<crate::touch::Reaction>,
+    pub watch_due: &'a mut Option<String>,
+    pub last_dg: &'a mut Option<(String, String, u64)>,
 }
 
 pub(super) fn step(x: Wait<'_>) -> Flow {
@@ -77,12 +81,14 @@ pub(super) fn step(x: Wait<'_>) -> Flow {
         cut_now,
         listen_bc_play,
         last_talk_end,
+        last_voice_warm,
         dg_ready,
         dg_asked,
         dg_want,
         dg_from_probe,
         pomo_now,
         digest_tail,
+        dg_tail,
         bc_wake,
         bc_first_seq,
         bc_wait,
@@ -113,6 +119,8 @@ pub(super) fn step(x: Wait<'_>) -> Flow {
         script_busy,
         draining,
         touch_due,
+        watch_due,
+        last_dg,
     } = x;
     let now_ms = || t0.elapsed().as_millis() as u64;
     // チャットの回が返事をせずに終わった（呼びかけだけ・忘れて の聞き返しなど以外の、捨てる道）ときも、ここで戻す
@@ -216,17 +224,22 @@ pub(super) fn step(x: Wait<'_>) -> Flow {
         *phase = Phase::Speaking;
         return Flow::Next;
     }
-    if let Some(r) = touch_due.take() {
+    let own = touch_due
+        .take()
+        .map(|r| ("なでる・つつく", r.kind.label(), r.text.to_string(), r.feeling))
+        .or_else(|| {
+            watch_due
+                .take()
+                .map(|t| ("部屋見守り", "部屋の様子", t, desk_companion_proto::look::Emotion::Calm))
+        });
+    if let Some((what, label, text, feeling)) = own {
         let hold = if in_speech || draining_now || story_busy || script_busy {
             Some("聞いている・話している途中")
         } else {
             cfg.live.as_ref().and_then(|l| bc_hold(l, true))
         };
         if let Some(why) = hold {
-            log.line(format!(
-                "なでる・つつく（{}）: {why}なので返さない",
-                r.kind.label()
-            ));
+            log.line(format!("{what}（{label}）: {why}なので返さない"));
         } else {
             if let Some(l) = cfg.live.as_mut() {
                 l.wake.close();
@@ -241,14 +254,13 @@ pub(super) fn step(x: Wait<'_>) -> Flow {
                 log,
             );
             turn.timing.mark(Mark::Recognized, now);
-            fixed_look(turn, c, r.feeling, None, now);
+            fixed_look(turn, c, feeling, None, now);
             log.line(format!(
-                "--- なでる・つつく（{}、{}）: {} ---",
-                r.kind.label(),
-                r.feeling.label(),
-                log.said(r.text)
+                "--- {what}（{label}、{}）: {} ---",
+                feeling.label(),
+                log.said(&text)
             ));
-            *reply = r.text.to_string();
+            *reply = text;
             begin_voice(voice, reply, log, now, last_error);
             *phase = Phase::Speaking;
             return Flow::Next;
@@ -353,6 +365,10 @@ pub(super) fn step(x: Wait<'_>) -> Flow {
                     )
                 }));
         if asked {
+            if !f.result.is_empty() {
+                *last_dg = Some((f.query.clone(), f.result.clone(), now));
+            }
+            *dg_tail = crate::delegate::from_wiki(&f.result).then(|| crate::delegate::WIKI_TAIL.to_string());
             *think_from = asked_at.unwrap_or_else(now_ms);
             *phase = Phase::Thinking;
         } else {
@@ -772,21 +788,27 @@ pub(super) fn step(x: Wait<'_>) -> Flow {
                 }
             }
             EndpointEvent::Started => {
-                log.line(format!(
-                    "話し始め（強さ {:.1} dB、床 {:.1} dB）",
-                    cfg.live
-                        .as_ref()
-                        .and_then(|l| l.mic.as_ref())
-                        .map(|m| m.level_db())
-                        .unwrap_or(0.0),
-                    cfg.live
-                        .as_ref()
-                        .and_then(|l| l.mic.as_ref())
-                        .map(|m| m.floor_db())
-                        .unwrap_or(0.0)
-                ));
+                let (lvl_db, flr_db, v_db) = cfg
+                    .live
+                    .as_ref()
+                    .and_then(|l| l.mic.as_ref())
+                    .map(|m| (m.level_db(), m.floor_db(), m.voiced_db_so_far()))
+                    .unwrap_or((0.0, 0.0, -100.0));
+                log.line(format!("話し始め（強さ {lvl_db:.1} dB、床 {flr_db:.1} dB）"));
                 // r18: 話している間に声の作り手を温めておく（冷えていると最初の区切りが遅い。README §1）
-                voice.warm();
+                // 直近の温め・発話から 120 秒以内はすでに温まっているため省き、呼びかけ待ち中の小さい生活音でも起こさない
+                let engaged = cfg
+                    .live
+                    .as_ref()
+                    .is_none_or(|l| !l.wake.on || l.wake.is_open());
+                let start_db = if v_db > -99.0 { v_db } else { lvl_db };
+                let last_voice_at =
+                    super::warm::latest_voice_activity(*last_voice_warm, last_talk_end);
+                if super::warm::should_warm_on_start(now, last_voice_at, engaged, start_db - flr_db)
+                    && voice.warm()
+                {
+                    *last_voice_warm = Some(now);
+                }
                 *bc_first_seq = None;
                 *bc_wake = false;
             }

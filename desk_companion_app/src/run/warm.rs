@@ -2,6 +2,38 @@
 
 use super::*;
 
+/// 話し始めの温め（r18）の最短間隔（ms）。直近で声の作り手が動いていれば MPS は温まったままなので、
+/// 生活音・テレビ音声などの連続トリガで GPU を無駄に起こさない
+pub(super) const START_WARM_COOLDOWN_MS: u64 = 120_000;
+/// 呼びかけ待ち中（窓が閉じている間）に話し始めの温めを送る最低の床からの強さ（dB）。
+/// 小さな生活音の揺らぎでは GPU を起こさず、明確な呼びかけや窓が開いている間だけ温める
+pub(super) const START_WARM_PASSIVE_DELTA_DB: f32 = 10.0;
+
+/// 直近に声の作り手が動いた時刻（温めまたは話し終えの新しい方）。まだ動いていなければ None
+pub(super) fn latest_voice_activity(last_warm: Option<u64>, last_talk_end: u64) -> Option<u64> {
+    match (last_warm, last_talk_end) {
+        (Some(w), t) if t > 0 => Some(w.max(t)),
+        (Some(w), _) => Some(w),
+        (None, t) if t > 0 => Some(t),
+        (None, _) => None,
+    }
+}
+
+/// 話し始め（`EndpointEvent::Started`）で声の作り手を温めるか。
+/// - 直近 `START_WARM_COOLDOWN_MS` 以内に温め・発話があれば送らない（すでに温まっている）
+/// - 呼びかけ待ち中（`!engaged_voice`）は `delta_db >= START_WARM_PASSIVE_DELTA_DB` のときだけ送る
+pub(super) fn should_warm_on_start(
+    now: u64,
+    last_voice_at: Option<u64>,
+    engaged_voice: bool,
+    delta_db: f32,
+) -> bool {
+    if last_voice_at.is_some_and(|t| now.saturating_sub(t) < START_WARM_COOLDOWN_MS) {
+        return false;
+    }
+    engaged_voice || delta_db >= START_WARM_PASSIVE_DELTA_DB
+}
+
 /// 温める時刻と回数。待っていない間（話しかけ・返事・声の間）とおやすみモードの間は数え直す
 pub(super) struct KeepWarm {
     llm_every_ms: u64,
@@ -136,5 +168,46 @@ mod tests {
             || true,
         );
         assert_eq!(asked, 0);
+    }
+
+    #[test]
+    fn start_warm_respects_cooldown_and_passive_delta_threshold() {
+        // 初回: 呼びかけ待ち中は床+10 dB 以上だけ温める
+        assert!(!should_warm_on_start(10_000, None, false, 7.5));
+        assert!(should_warm_on_start(10_000, None, false, 10.0));
+        // 窓が開いている（会話中）なら静かな声でも温める
+        assert!(should_warm_on_start(10_000, None, true, 6.5));
+        // 直近 START_WARM_COOLDOWN_MS 以内なら大きな声でも温め直さない
+        assert!(!should_warm_on_start(
+            10_000 + START_WARM_COOLDOWN_MS - 1,
+            Some(10_000),
+            true,
+            30.0
+        ));
+        assert!(!should_warm_on_start(
+            10_000 + START_WARM_COOLDOWN_MS - 1,
+            Some(10_000),
+            false,
+            30.0
+        ));
+        // クールダウン明けは再度温め可能
+        assert!(should_warm_on_start(
+            10_000 + START_WARM_COOLDOWN_MS,
+            Some(10_000),
+            false,
+            12.0
+        ));
+        assert!(!should_warm_on_start(
+            10_000 + START_WARM_COOLDOWN_MS,
+            Some(10_000),
+            false,
+            8.0
+        ));
+        // latest_voice_activity は温めと話し終えの新しい方を返す
+        assert_eq!(latest_voice_activity(None, 0), None);
+        assert_eq!(latest_voice_activity(Some(5_000), 0), Some(5_000));
+        assert_eq!(latest_voice_activity(None, 9_000), Some(9_000));
+        assert_eq!(latest_voice_activity(Some(12_000), 9_000), Some(12_000));
+        assert_eq!(latest_voice_activity(Some(5_000), 9_000), Some(9_000));
     }
 }

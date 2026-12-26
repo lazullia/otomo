@@ -37,7 +37,7 @@ pub fn parse_window_idle_fps(v: &str) -> Option<u32> {
 
 pub const DEFAULT_WINDOW_THREADS: usize = 4;
 
-pub const DEFAULT_WINDOW_IDLE_THREADS: usize = 2;
+pub const DEFAULT_WINDOW_IDLE_THREADS: usize = 1;
 
 pub fn parse_window_threads(v: &str) -> Option<usize> {
     v.trim().parse().ok().filter(|n| (1..=16).contains(n))
@@ -57,6 +57,8 @@ pub struct WebCfg {
     pub token_file: Option<PathBuf>,
     /// r104: おやすみモードの声を、頁で聞いている iPad から鳴らす（Mac のスピーカーは無音。`--web-view-story-audio`）
     pub story_audio: bool,
+    /// 3D フロントエンド向け: `/audio` に聞き手がつながっている間は通常会話を含む全ての声を流す（`--web-view-all-audio`）
+    pub all_audio: bool,
     pub memory: bool,
 }
 
@@ -68,6 +70,7 @@ impl Default for WebCfg {
             quality: 0.75,
             token_file: None,
             story_audio: false,
+            all_audio: false,
             memory: false,
         }
     }
@@ -242,6 +245,7 @@ pub struct LiveCfg {
     pub tone: Option<crate::tone::Tone>,
     pub touch: Option<crate::touch::Touch>,
     pub heard_doubt: Option<crate::heard_doubt::HeardDoubt>,
+    pub room_watch: Option<crate::vision::RoomWatch>,
 }
 
 /// r36: 外からのイベント（`--ext-events`）の設定。

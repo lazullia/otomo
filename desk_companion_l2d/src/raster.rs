@@ -44,23 +44,76 @@ impl Texture {
         }
     }
 
-    /// 双線形で 1 点を読む（uv は 0〜1。範囲の外は端に寄せる）。
+    pub fn opaque_in(&self, u: (f32, f32), v: (f32, f32)) -> bool {
+        let span = |lo: f32, hi: f32, n: u32| {
+            let f = |t: f32| (t.clamp(0.0, 1.0) * n as f32 - 0.5).max(0.0);
+            let a = (f(lo) as u32).saturating_sub(1);
+            let b = (f(hi) as u32 + 2).min(n - 1);
+            (a.min(n - 1), b)
+        };
+        if !(u.0.is_finite() && u.1.is_finite() && v.0.is_finite() && v.1.is_finite()) {
+            return false;
+        }
+        let (x0, x1) = span(u.0, u.1, self.width);
+        let (y0, y1) = span(v.0, v.1, self.height);
+        (y0..=y1).all(|y| {
+            let row = (y * self.width) as usize;
+            self.texels[row + x0 as usize..=row + x1 as usize]
+                .iter()
+                .all(|t| t[3] == 1.0)
+        })
+    }
+
     #[inline(always)]
-    pub fn sample(&self, u: f32, v: f32) -> [f32; 4] {
+    fn corners(&self, u: f32, v: f32) -> ([usize; 4], f32, f32) {
         let fx = (u.clamp(0.0, 1.0) * self.width as f32 - 0.5).max(0.0);
         let fy = (v.clamp(0.0, 1.0) * self.height as f32 - 0.5).max(0.0);
         let (x0, y0) = (fx as u32, fy as u32);
         let (x1, y1) = ((x0 + 1).min(self.width - 1), (y0 + 1).min(self.height - 1));
         let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
-        let at = |x: u32, y: u32| self.texels[(y * self.width + x) as usize];
-        let (a, b, c, d) = (at(x0, y0), at(x1, y0), at(x0, y1), at(x1, y1));
+        let w = self.width;
+        let at = |x: u32, y: u32| (y * w + x) as usize;
+        ([at(x0, y0), at(x1, y0), at(x0, y1), at(x1, y1)], tx, ty)
+    }
+
+    #[inline(always)]
+    fn lerp(&self, k: &[usize; 4], tx: f32, ty: f32, i: usize) -> f32 {
+        let t = &self.texels;
+        let (a, b, c, d) = (t[k[0]][i], t[k[1]][i], t[k[2]][i], t[k[3]][i]);
+        let top = a + (b - a) * tx;
+        let bot = c + (d - c) * tx;
+        top + (bot - top) * ty
+    }
+
+    #[inline(always)]
+    pub fn sample(&self, u: f32, v: f32) -> [f32; 4] {
+        let (k, tx, ty) = self.corners(u, v);
         let mut o = [0.0; 4];
-        for i in 0..4 {
-            let top = a[i] + (b[i] - a[i]) * tx;
-            let bot = c[i] + (d[i] - c[i]) * tx;
-            o[i] = top + (bot - top) * ty;
+        for (i, x) in o.iter_mut().enumerate() {
+            *x = self.lerp(&k, tx, ty, i);
         }
         o
+    }
+
+    #[inline(always)]
+    pub fn sample_alpha(&self, u: f32, v: f32) -> f32 {
+        let (k, tx, ty) = self.corners(u, v);
+        self.lerp(&k, tx, ty, 3)
+    }
+
+    #[inline(always)]
+    fn sample_if_visible(&self, u: f32, v: f32) -> Option<[f32; 4]> {
+        let (k, tx, ty) = self.corners(u, v);
+        let a = self.lerp(&k, tx, ty, 3);
+        if a <= 0.0 {
+            return None;
+        }
+        Some([
+            self.lerp(&k, tx, ty, 0),
+            self.lerp(&k, tx, ty, 1),
+            self.lerp(&k, tx, ty, 2),
+            a,
+        ])
     }
 }
 
@@ -80,9 +133,19 @@ pub struct Paint<'a> {
     pub blend: Blend,
     /// マスク（画面と同じ大きさ）と、反転するか。
     pub mask: Option<(&'a [f32], bool)>,
+    pub cover: Option<(&'a [u16], u16)>,
 }
 
 /// 描く先（乗算済みの RGBA、0〜1）。
+#[derive(Debug, Clone, Copy)]
+pub struct Plate<'a> {
+    pub px: &'a [[f32; 4]],
+    pub w: usize,
+    pub h: usize,
+    pub x: isize,
+    pub y: isize,
+}
+
 pub struct Canvas {
     pub width: usize,
     pub height: usize,
@@ -111,12 +174,70 @@ impl Canvas {
         }
     }
 
+    pub fn fill_plate(&mut self, p: Plate, bg: [f32; 3]) {
+        let fill = [bg[0], bg[1], bg[2], 1.0];
+        let (w, h) = (self.width as isize, self.height as isize);
+        if p.px.len() < p.w * p.h || self.px.len() < self.width * self.height {
+            self.clear(bg);
+            return;
+        }
+        let x0 = p.x.clamp(0, w);
+        let x1 = (p.x + p.w as isize).clamp(0, w);
+        for r in 0..h {
+            let row = &mut self.px[(r * w) as usize..((r + 1) * w) as usize];
+            let sr = r - p.y;
+            if sr < 0 || sr >= p.h as isize || x0 >= x1 {
+                row.fill(fill);
+                continue;
+            }
+            row[..x0 as usize].fill(fill);
+            row[x1 as usize..].fill(fill);
+            let s0 = sr as usize * p.w + (x0 - p.x) as usize;
+            row[x0 as usize..x1 as usize].copy_from_slice(&p.px[s0..s0 + (x1 - x0) as usize]);
+        }
+    }
+
+    /// 背景のアルファを 0 にして、直後に描く前景（ルナ）のカバレッジだけを `px[i][3]` に集める。
+    pub fn clear_alpha(&mut self) {
+        for p in &mut self.px {
+            p[3] = 0.0;
+        }
+    }
+
     /// 窓に渡す 0RGB の並び。
     pub fn to_0rgb(&self, out: &mut Vec<u32>) {
         out.clear();
         out.extend(self.px.iter().map(|p| {
             let c = |x: f32| (x.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
             (c(p[0]) << 16) | (c(p[1]) << 8) | c(p[2])
+        }));
+    }
+
+    /// 前景のアルファ（`p[3]`）に応じて部屋の環境光ティントを掛けながら 0RGB へ変換する。
+    /// `tint == [1.0; 3]` のときは通常の `to_0rgb` と同一。
+    pub fn to_0rgb_tinted(&self, out: &mut Vec<u32>, tint: [f32; 3]) {
+        if (tint[0] - 1.0).abs() < 1e-4
+            && (tint[1] - 1.0).abs() < 1e-4
+            && (tint[2] - 1.0).abs() < 1e-4
+        {
+            self.to_0rgb(out);
+            return;
+        }
+        let dr = tint[0] - 1.0;
+        let dg = tint[1] - 1.0;
+        let db = tint[2] - 1.0;
+        out.clear();
+        out.extend(self.px.iter().map(|p| {
+            let a = p[3].clamp(0.0, 1.0);
+            let c = |x: f32| (x.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+            if a <= 0.001 {
+                (c(p[0]) << 16) | (c(p[1]) << 8) | c(p[2])
+            } else {
+                let r = p[0] * (1.0 + dr * a);
+                let g = p[1] * (1.0 + dg * a);
+                let b = p[2] * (1.0 + db * a);
+                (c(r) << 16) | (c(g) << 8) | c(b)
+            }
         }));
     }
 
@@ -359,6 +480,7 @@ fn fill<const MASK: u8, const BLEND: u8, const PLAIN: bool>(
     let mut filled = 0;
     let tex = paint.texture;
     let mask = paint.mask.map_or(&[][..], |(m, _)| m);
+    let (cover, me) = paint.cover.unwrap_or((&[][..], u16::MAX));
     let (width, y0) = (c.width, c.y0);
     for t in tris(v, idx, width, c.y0, c.y1) {
         let (a, b, d) = (t.a, t.b, t.d);
@@ -375,11 +497,19 @@ fn fill<const MASK: u8, const BLEND: u8, const PLAIN: bool>(
             } else {
                 &mask[base..base + width]
             };
+            let crow = if cover.is_empty() {
+                &[][..]
+            } else {
+                &cover[base..base + width]
+            };
             for x in lo..=hi {
+                let xi = x as usize;
+                if !crow.is_empty() && crow[xi] > me {
+                    continue;
+                }
                 let Some([w0, w1, w2]) = row.weights(x) else {
                     continue;
                 };
-                let xi = x as usize;
                 let m = match MASK {
                     0 => 1.0,
                     1 => mrow[xi],
@@ -390,10 +520,9 @@ fn fill<const MASK: u8, const BLEND: u8, const PLAIN: bool>(
                 }
                 let u = w0 * a.u + w1 * b.u + w2 * d.u;
                 let vv = w0 * a.v + w1 * b.v + w2 * d.v;
-                let s = tex.sample(u, vv);
-                if s[3] <= 0.0 {
+                let Some(s) = tex.sample_if_visible(u, vv) else {
                     continue;
-                }
+                };
                 let src = if PLAIN {
                     let k = if MASK == 0 {
                         paint.opacity
@@ -440,6 +569,45 @@ fn fill<const MASK: u8, const BLEND: u8, const PLAIN: bool>(
     filled
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn cover_band(
+    cover: &mut [u16],
+    width: usize,
+    y0: usize,
+    y1: usize,
+    v: &[Vtx],
+    idx: &[u16],
+    opaque: &[bool],
+    mark: u16,
+) {
+    for (t, _) in idx.chunks_exact(3).zip(opaque).filter(|(_, o)| **o) {
+        let (Some(a), Some(b), Some(d)) = (
+            v.get(t[0] as usize),
+            v.get(t[1] as usize),
+            v.get(t[2] as usize),
+        ) else {
+            continue;
+        };
+        let Some(t) = Tri::new(a, b, d, width, y0, y1) else {
+            continue;
+        };
+        for y in t.miny..=t.maxy {
+            let (lo, hi) = t.span(y);
+            if lo > hi {
+                continue;
+            }
+            let row = t.row(y);
+            let base = (y as usize - y0) * width;
+            let crow = &mut cover[base..base + width];
+            for x in lo..=hi {
+                if row.weights(x).is_some() {
+                    crow[x as usize] = mark;
+                }
+            }
+        }
+    }
+}
+
 /// マスクの面に、図形のテクスチャのアルファを加算する（1 で頭打ち）。
 pub fn draw_mask(
     mask: &mut [f32],
@@ -462,10 +630,27 @@ pub fn draw_mask_band(
     idx: &[u16],
     tex: &Texture,
 ) {
+    let all = (0, width as i64, y0 as i64, y1 as i64);
+    draw_mask_clip(mask, width, y0, y1, all, v, idx, tex)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_mask_clip(
+    mask: &mut [f32],
+    width: usize,
+    y0: usize,
+    y1: usize,
+    clip: (i64, i64, i64, i64),
+    v: &[Vtx],
+    idx: &[u16],
+    tex: &Texture,
+) {
+    let (cx0, cx1, cy0, cy1) = clip;
     for t in tris(v, idx, width, y0, y1) {
         let (a, b, d) = (t.a, t.b, t.d);
-        for y in t.miny..=t.maxy {
+        for y in t.miny.max(cy0)..=t.maxy.min(cy1 - 1) {
             let (lo, hi) = t.span(y);
+            let (lo, hi) = (lo.max(cx0), hi.min(cx1 - 1));
             if lo > hi {
                 continue;
             }
@@ -476,12 +661,12 @@ pub fn draw_mask_band(
                 let Some([w0, w1, w2]) = row.weights(x) else {
                     continue;
                 };
-                let s = tex.sample(
+                let s = tex.sample_alpha(
                     w0 * a.u + w1 * b.u + w2 * d.u,
                     w0 * a.v + w1 * b.v + w2 * d.v,
                 );
                 let m = &mut mrow[x as usize];
-                *m = (*m + s[3]).min(1.0);
+                *m = (*m + s).min(1.0);
             }
         }
     }
@@ -535,6 +720,7 @@ mod tests {
             screen: [0.0; 3],
             blend: Blend::Normal,
             mask: None,
+            cover: None,
         }
     }
 
@@ -692,6 +878,53 @@ mod tests {
     }
 
     #[test]
+    fn fill_plate_shows_the_window_of_a_larger_plate() {
+        let src: Vec<[f32; 4]> = (0..16).map(|i| [i as f32, 0.0, 0.0, 1.0]).collect();
+        let mut c = Canvas::new(2, 2);
+        c.fill_plate(
+            Plate {
+                px: &src,
+                w: 4,
+                h: 4,
+                x: -1,
+                y: -2,
+            },
+            [0.5, 0.5, 0.5],
+        );
+        let reds: Vec<f32> = c.px.iter().map(|p| p[0]).collect();
+        assert_eq!(reds, vec![9.0, 10.0, 13.0, 14.0]);
+    }
+
+    #[test]
+    fn fill_plate_pads_uncovered_edges_with_bg() {
+        let src = vec![[1.0, 1.0, 1.0, 1.0]; 4];
+        let mut c = Canvas::new(3, 3);
+        c.fill_plate(
+            Plate {
+                px: &src,
+                w: 2,
+                h: 2,
+                x: 1,
+                y: 1,
+            },
+            [0.0, 0.0, 0.0],
+        );
+        let reds: Vec<f32> = c.px.iter().map(|p| p[0]).collect();
+        assert_eq!(reds, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0]);
+        c.fill_plate(
+            Plate {
+                px: &src,
+                w: 2,
+                h: 2,
+                x: 5,
+                y: 0,
+            },
+            [0.25, 0.0, 0.0],
+        );
+        assert!(c.px.iter().all(|p| p[0] == 0.25));
+    }
+
+    #[test]
     fn fill_from_copies_only_matching_length() {
         let mut c = Canvas::new(2, 2);
         c.clear([0.1, 0.2, 0.3]);
@@ -707,5 +940,20 @@ mod tests {
         ];
         c.fill_from(&src);
         assert_eq!(c.px, src);
+    }
+
+    #[test]
+    fn to_0rgb_tinted_affects_foreground_only() {
+        let mut c = Canvas::new(3, 1);
+        c.px[0] = [1.0, 1.0, 1.0, 0.0]; // pure backdrop
+        c.px[1] = [1.0, 1.0, 1.0, 1.0]; // opaque foreground
+        c.px[2] = [1.0, 1.0, 1.0, 0.5]; // edge pixel
+        let mut out = Vec::new();
+        c.to_0rgb_tinted(&mut out, [0.5, 0.8, 1.0]);
+        assert_eq!(out[0], 0x00ff_ffff);
+        assert_eq!((out[1] >> 16) & 0xff, 128);
+        assert_eq!((out[1] >> 8) & 0xff, 204);
+        assert_eq!(out[1] & 0xff, 255);
+        assert_eq!((out[2] >> 16) & 0xff, 191);
     }
 }

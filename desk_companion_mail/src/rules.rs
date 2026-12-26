@@ -80,10 +80,14 @@ fn notify_hit(n: &Notify, m: &Mail, addr: &str, display: &str, text_l: &str) -> 
     (!why.is_empty()).then_some(NotifyHit { name, why })
 }
 
-/// Authentication-Results（と Received-SPF）から一番悪い結果
+/// 一番上（受信側が付けた最初）の Authentication-Results と Received-SPF から一番悪い結果
+/// （下に付いた偽のヘッダで dmarc=pass を偽装されないよう 1 件目だけを見る）
 fn auth(m: &Mail) -> (bool, Option<&'static str>) {
-    let mut ar = m.all("authentication-results").join(" ; ").to_lowercase();
-    for r in m.all("received-spf") {
+    let mut ar = m
+        .header("authentication-results")
+        .unwrap_or("")
+        .to_lowercase();
+    if let Some(r) = m.header("received-spf") {
         let r = r.trim().to_lowercase();
         let w = r.split_whitespace().next().unwrap_or("");
         ar.push_str(&format!(" ; spf={w}"));
@@ -470,5 +474,97 @@ mod tests {
             .notify
             .unwrap();
         assert_eq!(n.name.as_deref(), Some("山田 花子"));
+    }
+
+    #[test]
+    fn auth_ignores_forged_lower_authentication_results() {
+        let cfg = r#"{"suspicious":{"trusted_domains":["example.com"]}}"#;
+        let body = "Content-Type: text/html\n\n<a href=\"https://198.51.100.1/x\">www.bank.example</a><a href=\"https://a.example@b.example/\">x</a> 至急 緊急 本人確認";
+
+        // 一番上が dmarc=fail、下に偽の dmarc=pass を足したなりすまし: trusted_pass にならず怪しい判定が効く
+        let spoof_fail = format!(
+            "{H}Authentication-Results: mx.recv.example; spf=fail; dkim=none; dmarc=fail\nAuthentication-Results: mx.fake.example; spf=pass; dkim=pass; dmarc=pass\n{body}"
+        );
+        let m_fail = crate::mime::parse(spoof_fail.as_bytes()).unwrap();
+        assert_eq!(auth(&m_fail), (false, Some("AUTH_DMARC_FAIL")));
+        let s_fail = v(cfg, &spoof_fail).score;
+        assert!(!s_fail.trusted_pass, "{s_fail:?}");
+        assert!(s_fail.suspicious, "{s_fail:?}");
+        assert!(s_fail.codes.contains(&"AUTH_DMARC_FAIL"), "{s_fail:?}");
+
+        // 一番上が dmarc=none、下に偽の dmarc=pass を足したなりすまし: dmarc_pass にならず既存の怪しさ判定が効く
+        let spoof_h = "From: \"bank.example\" <a@example.com>\nTo: me@example.jp\n";
+        let spoof_none = format!(
+            "{spoof_h}Authentication-Results: mx.recv.example; spf=none; dkim=none; dmarc=none\nAuthentication-Results: mx.fake.example; spf=pass; dkim=pass; dmarc=pass\n{body}"
+        );
+        let m_none = crate::mime::parse(spoof_none.as_bytes()).unwrap();
+        assert_eq!(auth(&m_none), (false, Some("AUTH_NONE")));
+        let s_none = v(cfg, &spoof_none).score;
+        assert!(!s_none.trusted_pass, "{s_none:?}");
+        assert!(s_none.suspicious, "{s_none:?}");
+        assert!(s_none.codes.contains(&"AUTH_NONE"), "{s_none:?}");
+
+        // 一番上に dmarc 記載が無く下に偽の dmarc=pass がある場合も dmarc_pass にしない
+        let spoof_no_dmarc = format!(
+            "{spoof_h}Authentication-Results: mx.recv.example; spf=pass; dkim=none\nAuthentication-Results: mx.fake.example; dmarc=pass\n{body}"
+        );
+        let m_no_dmarc = crate::mime::parse(spoof_no_dmarc.as_bytes()).unwrap();
+        assert_eq!(auth(&m_no_dmarc), (false, None));
+        let s_no_dmarc = v(cfg, &spoof_no_dmarc).score;
+        assert!(!s_no_dmarc.trusted_pass, "{s_no_dmarc:?}");
+        assert!(s_no_dmarc.suspicious, "{s_no_dmarc:?}");
+    }
+
+    #[test]
+    fn auth_uses_only_top_received_spf() {
+        // 一番上が Fail で下に偽の Pass があるときは AUTH_FAIL
+        let fail_top = format!(
+            "{H}Received-SPF: Fail (mx.recv.example)\nReceived-SPF: Pass (mx.fake.example)\n\nx"
+        );
+        assert_eq!(
+            auth(&crate::mime::parse(fail_top.as_bytes()).unwrap()),
+            (false, Some("AUTH_FAIL"))
+        );
+
+        // 一番上が None で下に偽の Pass があるときは AUTH_NONE
+        let none_top = format!(
+            "{H}Received-SPF: None (mx.recv.example)\nReceived-SPF: Pass (mx.fake.example)\n\nx"
+        );
+        assert_eq!(
+            auth(&crate::mime::parse(none_top.as_bytes()).unwrap()),
+            (false, Some("AUTH_NONE"))
+        );
+
+        // 一番上が Pass なら下に古いホップの Fail があっても失敗にしない
+        let pass_top = format!(
+            "{H}Received-SPF: Pass (mx.recv.example)\nReceived-SPF: Fail (old.hop.example)\n\nx"
+        );
+        assert_eq!(
+            auth(&crate::mime::parse(pass_top.as_bytes()).unwrap()),
+            (false, None)
+        );
+    }
+
+    #[test]
+    fn auth_allows_legitimate_mail_as_before() {
+        let cfg = r#"{"suspicious":{"trusted_domains":["example.com"],"min_strong":1}}"#;
+        // 折り返しを含む普通の正しいメールは今まで通り dmarc_pass=true / trusted_pass=true
+        let legit = format!(
+            "{H}Authentication-Results: mx.recv.example;\n\tdkim=pass header.i=@example.com;\n\tspf=pass smtp.mailfrom=example.com;\n\tdmarc=pass header.from=example.com\nReply-To: z@zz.example\nContent-Type: text/html\n\n<a href=\"https://198.51.100.1/x\">www.bank.example</a> 至急 緊急 本人確認"
+        );
+        let m_legit = crate::mime::parse(legit.as_bytes()).unwrap();
+        assert_eq!(auth(&m_legit), (true, None));
+        let s_legit = v(cfg, &legit).score;
+        assert!(s_legit.trusted_pass && !s_legit.suspicious, "{s_legit:?}");
+
+        // 一番上が正しい pass なら、下の古いヘッダに dmarc=fail があっても通る
+        let legit_with_lower = format!(
+            "{H}Authentication-Results: mx.recv.example; spf=pass; dkim=pass; dmarc=pass\nAuthentication-Results: old.hop.example; spf=fail; dmarc=fail\n\n通常の本文"
+        );
+        let m_lower = crate::mime::parse(legit_with_lower.as_bytes()).unwrap();
+        assert_eq!(auth(&m_lower), (true, None));
+        let s_lower = v(cfg, &legit_with_lower).score;
+        assert!(s_lower.trusted_pass && !s_lower.suspicious, "{s_lower:?}");
+        assert!(s_lower.codes.is_empty(), "{s_lower:?}");
     }
 }

@@ -651,6 +651,81 @@ fn blend_into(
     }
 }
 
+
+/// 時間帯と部屋の明るさに応じた、ルナ・こむぎ用の環境光ティント（RGB 倍率）。
+pub fn ambient_tint(slot: Slot, dark: bool) -> [f32; 3] {
+    if dark {
+        return [0.68, 0.72, 0.84];
+    }
+    match slot {
+        Slot::Morning => [1.01, 0.99, 0.96],
+        Slot::Day => [1.0, 1.0, 1.0],
+        Slot::Night => [1.0, 0.95, 0.88],
+    }
+}
+
+/// 部屋の環境光ティントを背景フェードに合わせてなめらかに遷移させる。
+#[derive(Debug, Clone)]
+pub struct AmbientLight {
+    current: [f32; 3],
+    from: [f32; 3],
+    target: [f32; 3],
+    key: Option<(Slot, bool)>,
+    fade_start: u64,
+    fade_ms: u64,
+}
+
+impl Default for AmbientLight {
+    fn default() -> Self {
+        Self::new(DEFAULT_FADE_MS)
+    }
+}
+
+impl AmbientLight {
+    pub fn new(fade_ms: u64) -> Self {
+        Self {
+            current: [1.0; 3],
+            from: [1.0; 3],
+            target: [1.0; 3],
+            key: None,
+            fade_start: 0,
+            fade_ms,
+        }
+    }
+
+    pub fn step(&mut self, now_ms: u64, slot: Slot, dark: bool) -> [f32; 3] {
+        let want = ambient_tint(slot, dark);
+        if self.key != Some((slot, dark)) {
+            if self.key.is_none() || self.fade_ms == 0 {
+                self.current = want;
+                self.from = want;
+                self.target = want;
+            } else {
+                self.from = self.current;
+                self.target = want;
+                self.fade_start = now_ms;
+            }
+            self.key = Some((slot, dark));
+            return self.current;
+        }
+        if self.current != self.target {
+            let t = if self.fade_ms == 0 {
+                1.0
+            } else {
+                (now_ms.saturating_sub(self.fade_start) as f32 / self.fade_ms as f32).clamp(0.0, 1.0)
+            };
+            let s = t * t * (3.0 - 2.0 * t);
+            for i in 0..3 {
+                self.current[i] = self.from[i] + (self.target[i] - self.from[i]) * s;
+            }
+            if t >= 1.0 {
+                self.current = self.target;
+            }
+        }
+        self.current
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -975,5 +1050,21 @@ mod tests {
         // 3500 ms（新フェードの終点）: (0.0, 0.0, 1.0, 1.0)
         assert_eq!(bd.step(3500, 12, true), None);
         approx(bd.pixels()[0], [0.0, 0.0, 1.0, 1.0], 1e-4);
+    }
+
+    #[test]
+    fn ambient_light_tints_and_fades_smoothly() {
+        assert_eq!(ambient_tint(Slot::Day, false), [1.0, 1.0, 1.0]);
+        assert!(ambient_tint(Slot::Night, false)[2] < ambient_tint(Slot::Night, false)[0]);
+        assert!(ambient_tint(Slot::Day, true)[0] < 0.75);
+
+        let mut al = AmbientLight::new(1000);
+        assert_eq!(al.step(0, Slot::Day, false), [1.0, 1.0, 1.0]);
+        let start = al.step(100, Slot::Day, true);
+        assert_eq!(start, [1.0, 1.0, 1.0]);
+        let mid = al.step(600, Slot::Day, true);
+        assert!(mid[0] > 0.75 && mid[0] < 0.95, "{mid:?}");
+        let end = al.step(1100, Slot::Day, true);
+        assert_eq!(end, ambient_tint(Slot::Day, true));
     }
 }

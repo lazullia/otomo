@@ -502,6 +502,75 @@ fn failed_verify_and_unwritable_keep_dailies() {
     let _ = fs::remove_dir_all(&d);
 }
 
+#[test]
+fn write_durable_keeps_old_file_on_verify_failure() {
+    // 既存ファイルがあるときに読み戻しが失敗しても古い中身が残る
+    let d = tmp("durable-keep-old");
+    let s = Store::open_in(&d, true).unwrap();
+    s.save_week("2026-W45", "古い週の要約。", 1).unwrap();
+    let p = d.join("summary/week/2026-W45.json");
+    let old_raw = fs::read_to_string(&p).unwrap();
+
+    s.fail_next_verify();
+    assert!(s.save_week("2026-W45", "新しい週の要約。", 2).is_err());
+
+    assert_eq!(
+        s.read_week("2026-W45").unwrap().as_deref(),
+        Some("古い週の要約。"),
+        "失敗しても古い中身に戻る"
+    );
+    assert_eq!(fs::read_to_string(&p).unwrap(), old_raw);
+    let mut entries: Vec<String> = fs::read_dir(d.join("summary/week"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    entries.sort();
+    assert_eq!(entries, vec!["2026-W45.json"]);
+    assert!(s.check().is_ok());
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn write_durable_removes_new_file_on_verify_failure_without_old() {
+    // 既存ファイルが無いときは読み戻し失敗後にファイルが残らない
+    let d = tmp("durable-no-old");
+    let s = Store::open_in(&d, true).unwrap();
+    s.fail_next_verify();
+    assert!(s.save_week("2026-W45", "初めての週。", 1).is_err());
+
+    assert!(!d.join("summary/week/2026-W45.json").exists());
+    let entries: Vec<_> = fs::read_dir(d.join("summary/week"))
+        .unwrap()
+        .flatten()
+        .collect();
+    assert!(entries.is_empty(), "失敗後にファイルが残らない: {entries:?}");
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn write_durable_cleans_backup_on_success() {
+    // 既存ファイルの上書きに成功したら退避ファイルが残らない
+    let d = tmp("durable-clean-bak");
+    let s = Store::open_in(&d, true).unwrap();
+    s.save_week("2026-W45", "古い週の要約。", 1).unwrap();
+    s.save_week("2026-W45", "新しい週の要約。", 2).unwrap();
+
+    assert_eq!(
+        s.read_week("2026-W45").unwrap().as_deref(),
+        Some("新しい週の要約。")
+    );
+    let mut entries: Vec<String> = fs::read_dir(d.join("summary/week"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    entries.sort();
+    assert_eq!(entries, vec!["2026-W45.json"]);
+    assert!(s.check().is_ok());
+    let _ = fs::remove_dir_all(&d);
+}
+
 #[cfg(unix)]
 #[test]
 fn unwritable_week_dir_does_not_delete() {

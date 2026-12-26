@@ -1,8 +1,8 @@
 //! r85: 天気予報（`--weather CMD`、既定オフ。オーナーの話 2026-11-08「天気予報は割と聞いてもいい部類なので、検索用のAPI入れてもらってもいいかも」）。
 //!
 //! - 裏で `CMD 場所` を回し、出た 1 行（気象庁の予報）をメモリに持つ。回すのは起動時と、気象庁が予報を出す
-//!   5 時・11 時・17 時の少し後（r86。オーナーの話「30 分ごとじゃなくてもいい。夜間や昼間は 6 時間とか」）。
-//!   予報の中身は発表のときにしか変わらないので、間に取り直しても新しいことは無い
+//!   5 時・11 時・17 時の少し後（r86。オーナーの話「30 分ごとじゃなくてもいい。夜間や昼間は 6 時間とか」）と 0 時 10 分。
+//!   予報の中身は発表のときにしか変わらないが、スクリプトが日付を「今日・明日」に直して過ぎた日を落とすので、日付が替わったら取り直す
 //! - 聞いた文に天気の言葉があるときだけ、今日の日付（r84）と同じ場所に「（天気予報（データ）: …。聞かれたときだけ使う）」を添える。
 //!   その場では問い合わせないので、天気を聞いても返事は遅れない
 //! - 取れなかったときは前の予報を 18 時間まで使う（夜は 17 時から翌 5 時まで 12 時間あくため）。場所が無ければ動かさない
@@ -13,8 +13,8 @@ use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::Duration;
 
-/// 取りに行く時刻（地域の時刻の、0 時からの秒）。気象庁の府県天気予報の発表（5 時・11 時・17 時）の 10 分後
-pub const AT_S: [i64; 3] = [5 * 3600 + 600, 11 * 3600 + 600, 17 * 3600 + 600];
+/// 取りに行く時刻（地域の時刻の、0 時からの秒）。日付の替わった 10 分後と、気象庁の府県天気予報の発表（5 時・11 時・17 時）の 10 分後
+pub const AT_S: [i64; 4] = [600, 5 * 3600 + 600, 11 * 3600 + 600, 17 * 3600 + 600];
 /// 失敗したら次に試すまで
 pub const RETRY: Duration = Duration::from_secs(5 * 60);
 /// 前の予報を使う上限
@@ -164,7 +164,64 @@ impl Weather {
             .filter(|(_, at)| now_ms.saturating_sub(*at) <= KEEP.as_millis() as u64)
             .map(|(t, _)| t.as_str())
     }
+
+    /// 暮らし連動用の天気ヒント（予報が無いときは既定の false）。
+    pub fn climate_hint(&self, now_ms: u64) -> ClimateHint {
+        self.current(now_ms)
+            .map(parse_climate_hint)
+            .unwrap_or_default()
+    }
 }
+
+/// 予報テキストからこむぎ・ルナの暮らし連動向けに拾う軽い天気ヒント。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ClimateHint {
+    pub rainy: bool,
+    pub cold: bool,
+    pub hot: bool,
+}
+
+/// 気象庁の 1 行予報から雨・寒さ・暑さの目安を取り出す。
+pub fn parse_climate_hint(text: &str) -> ClimateHint {
+    let rainy = ["雨", "雪", "雷", "みぞれ"].iter().any(|w| text.contains(w));
+    let mut cold = ["寒い", "冷え", "冬日", "真冬日"].iter().any(|w| text.contains(w));
+    let mut hot = ["暑い", "真夏日", "猛暑", "蒸し暑"].iter().any(|w| text.contains(w));
+
+    // 「8度」「-2℃」「31°C」などの数値から極端な寒さ・暑さを拾う
+    let chars: Vec<char> = text.chars().collect();
+    for i in 0..chars.len() {
+        let is_unit = chars[i] == '度'
+            || chars[i] == '℃'
+            || (chars[i] == '°' && chars.get(i + 1) == Some(&'C'));
+        if !is_unit || i == 0 {
+            continue;
+        }
+        let mut j = i;
+        while j > 0 && chars[j - 1].is_ascii_digit() {
+            j -= 1;
+        }
+        if j == i {
+            continue;
+        }
+        if j > 0 && (chars[j - 1] == '-' || chars[j - 1] == '−') {
+            j -= 1;
+        }
+        let num: String = chars[j..i]
+            .iter()
+            .map(|&c| if c == '−' { '-' } else { c })
+            .collect();
+        if let Ok(v) = num.parse::<i32>() {
+            if (-30..=10).contains(&v) {
+                cold = true;
+            }
+            if (29..=50).contains(&v) {
+                hot = true;
+            }
+        }
+    }
+    ClimateHint { rainy, cold, hot }
+}
+
 
 #[cfg(test)]
 mod tests {
@@ -225,15 +282,19 @@ mod tests {
         let day: i64 = 1_794_063_600;
         let at = |h: i64, m: i64| day + h * 3600 + m * 60;
         assert_eq!(clock(at(0, 0), JST), "0時0分");
+        // 0 時ちょうど → 0 時 10 分（日付が替わったら「今日・明日」を直す）
+        assert_eq!(secs_to_next(at(0, 0), JST), 600);
         // 夜中 → 5 時 10 分
         assert_eq!(secs_to_next(at(1, 0), JST), 4 * 3600 + 600);
         // 5 時 10 分ちょうどは次の 11 時 10 分へ（取ったすぐ後に同じ時刻をもう一度選ばない）
         assert_eq!(secs_to_next(at(5, 10), JST), 6 * 3600);
         // 昼 → 17 時 10 分
         assert_eq!(secs_to_next(at(12, 0), JST), 5 * 3600 + 600);
-        // 夜 → 翌 5 時 10 分（12 時間）
-        assert_eq!(secs_to_next(at(17, 10), JST), 12 * 3600);
-        assert_eq!(secs_to_next(at(23, 50), JST), 5 * 3600 + 1200);
+        // 夜 → 翌 0 時 10 分（7 時間）
+        assert_eq!(secs_to_next(at(17, 10), JST), 7 * 3600);
+        assert_eq!(secs_to_next(at(23, 50), JST), 1200);
+        // 0 時 10 分の後 → 5 時 10 分
+        assert_eq!(secs_to_next(at(0, 10), JST), 5 * 3600);
         // 一番あいても 18 時間の内（前の予報を使い続けられる）
         for m in (0..1440).step_by(7) {
             let d = secs_to_next(at(0, 0) + m * 60, JST);
@@ -276,5 +337,15 @@ mod tests {
         };
         assert!(note.contains("取れなかった"), "{note}");
         assert!(w.current(10).is_none());
+    }
+
+    #[test]
+    fn parses_rainy_cold_and_hot_hints() {
+        let a = parse_climate_hint("東京 今日は雨 最高9度 最低4℃");
+        assert!(a.rainy && a.cold && !a.hot, "{a:?}");
+        let b = parse_climate_hint("東京 晴れ 最高33°C 真夏日");
+        assert!(!b.rainy && !b.cold && b.hot, "{b:?}");
+        let c = parse_climate_hint("東京 晴れ 最高22度");
+        assert_eq!(c, ClimateHint::default());
     }
 }

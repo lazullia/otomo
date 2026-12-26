@@ -22,6 +22,7 @@ pub(super) struct Recog<'a> {
     pub dg_ready: &'a mut Option<crate::delegate::Found>,
     pub dg_from_probe: &'a mut bool,
     pub dg_asked: &'a mut Option<(crate::delegate::Found, u64)>,
+    pub dg_tail: &'a mut Option<String>,
     pub conv_hist: &'a mut ConvHistory,
     pub held_frag: &'a mut Option<(String, u64)>,
     pub chat_ev: &'a mut Option<RecEvent>,
@@ -40,6 +41,7 @@ pub(super) struct Recog<'a> {
     pub hist_n: usize,
     pub story_look: &'a StoryLook,
     pub sleepy: &'a SleepyClock,
+    pub last_dg: &'a Option<(String, String, u64)>,
 }
 
 pub(super) fn step(x: Recog<'_>) -> Flow {
@@ -61,6 +63,7 @@ pub(super) fn step(x: Recog<'_>) -> Flow {
         dg_ready,
         dg_from_probe,
         dg_asked,
+        dg_tail,
         conv_hist,
         held_frag,
         chat_ev,
@@ -79,6 +82,7 @@ pub(super) fn step(x: Recog<'_>) -> Flow {
         hist_n,
         story_look,
         sleepy,
+        last_dg,
     } = x;
     let now_ms = || t0.elapsed().as_millis() as u64;
     // r161: 聞き取った文の直し（--asr-fix のときだけ。無ければ聞き取りの結果をそのまま受ける）
@@ -99,6 +103,7 @@ pub(super) fn step(x: Recog<'_>) -> Flow {
     if let Some(RecEvent::Heard(res, ms)) = ev {
         // r78: 先回りで頼んだ返事は、下で同じ文と分かったときだけ使う。それ以外の道（捨てる・呼びかけだけ・
         // 短すぎる・忘れて など）では、届いたら捨てる
+        *dg_tail = None;
         let spec_now = spec.take();
         if spec_now.is_some() {
             *stale_replies += 1;
@@ -288,6 +293,22 @@ pub(super) fn step(x: Recog<'_>) -> Flow {
             *phase = Phase::Speaking;
             return Flow::Next;
         }
+        // 声の「それメモしといて」（--memory-notes があるときだけ。直前の調べものや会話を Markdown で保存）
+        let saved = match (wake_only, turn.heard.as_deref()) {
+            (false, Some(t)) => {
+                save_note_step(cfg.memory.as_mut(), last_dg.as_ref(), conv_hist, t, now, log)
+            }
+            _ => None,
+        };
+        if let Some(text) = saved {
+            turn.timing.mark(Mark::Recognized, now);
+            ambient.nod();
+            *reply = text;
+            log.line(format!("返答の文（メモ保存の決めた文）: {}", log.said(reply)));
+            begin_voice(voice, reply, log, now, last_error);
+            *phase = Phase::Speaking;
+            return Flow::Next;
+        }
         // 時刻の差し替え（「明日のお薬を21時にして」）。お薬の答えより先に見る（「薬」の言葉が重なるため）
         let sched = if wake_only {
             None
@@ -418,6 +439,19 @@ pub(super) fn step(x: Recog<'_>) -> Flow {
                 *phase = Phase::Gap { until: now };
                 return Flow::Next;
             }
+        }
+        // 呼びかけ待ち中（窓が閉じている間）の聞き取れない物音は、困った顔や 1.2 秒待ちにせず静かに待ちに戻る
+        let passive_unheard = turn.heard.is_none()
+            && should_quietly_ignore_unheard(
+                live_turn,
+                cfg.live.as_ref().is_some_and(|l| l.wake.on),
+                cfg.live.as_ref().is_some_and(|l| l.wake.hears_plain()),
+            );
+        if passive_unheard {
+            log.line("呼びかけ待ち中の聞き取れない音なので、表情を変えずに待ちに戻る".into());
+            *pb = None;
+            *phase = Phase::Gap { until: now };
+            return Flow::Next;
         }
         // r17: 聞き取れたら穏やかなまま（返事が決まったら感情を決める）。聞き取れなければ困った
         if turn.heard.is_none() {
@@ -629,4 +663,23 @@ pub(super) fn step(x: Recog<'_>) -> Flow {
         }
     }
     Flow::Go
+}
+
+/// 呼びかけ待ち中（窓が閉じている間）のマイク入力で聞き取れなかった音（生活音など）か。
+/// こうした音は困った顔や 1.2 秒待ち・30 FPS 化を起こさず、静かに待ちに戻す。
+fn should_quietly_ignore_unheard(live_turn: bool, wake_on: bool, hears_plain: bool) -> bool {
+    live_turn && wake_on && !hears_plain
+}
+
+#[cfg(test)]
+mod passive_unheard_tests {
+    use super::should_quietly_ignore_unheard;
+
+    #[test]
+    fn ignores_unheard_only_for_live_passive_wake_waiting() {
+        assert!(should_quietly_ignore_unheard(true, true, false));
+        assert!(!should_quietly_ignore_unheard(true, true, true));
+        assert!(!should_quietly_ignore_unheard(true, false, false));
+        assert!(!should_quietly_ignore_unheard(false, true, false));
+    }
 }

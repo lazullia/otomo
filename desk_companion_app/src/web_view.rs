@@ -48,8 +48,31 @@ type AudioShared = Arc<(Mutex<AudioQ>, Condvar)>;
 
 pub const TOUCH_BODY_MAX: usize = 16 * 1024;
 pub const TOUCH_KEEP: usize = 8;
+pub const ACTION_KEEP: usize = 4;
+pub const SAY_BODY_MAX: usize = 2048;
+pub const SAY_MAX_CHARS: usize = 200;
 
-type TouchQ = Arc<(std::sync::atomic::AtomicBool, Mutex<std::collections::VecDeque<crate::touch::Gesture>>)>;
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WebTouch {
+    pub gesture: Option<crate::touch::Gesture>,
+    pub stroke: bool,
+    pub pos: Option<(f32, f32)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WebAction {
+    Play,
+    TogglePomo,
+    Talk,
+    ToggleMute,
+    Look,
+    ToggleWatch,
+    Say(String),
+}
+
+type TouchQ = Arc<(std::sync::atomic::AtomicBool, Mutex<std::collections::VecDeque<WebTouch>>)>;
+type StatusCell = Arc<Mutex<String>>;
+type ActionQ = Arc<Mutex<std::collections::VecDeque<WebAction>>>;
 
 pub struct WebView {
     shared: Arc<(Mutex<Shared>, Condvar)>,
@@ -57,6 +80,8 @@ pub struct WebView {
     listeners: Arc<AtomicUsize>,
     viewers: Arc<AtomicUsize>,
     touch: TouchQ,
+    status: StatusCell,
+    actions: ActionQ,
     every: Duration,
     last: Option<Instant>,
     /// 待ち受けている所
@@ -87,6 +112,8 @@ impl WebView {
         let audio: AudioShared = Arc::new((Mutex::new(AudioQ::default()), Condvar::new()));
         let listeners = Arc::new(AtomicUsize::new(0));
         let touch: TouchQ = Arc::default();
+        let status: StatusCell = Arc::new(Mutex::new("{}".to_string()));
+        let actions: ActionQ = Arc::default();
         // JPEG にする糸（新しい絵が来たら 1 回）
         {
             let shared = shared.clone();
@@ -119,6 +146,8 @@ impl WebView {
             let (shared, viewers, token) = (shared.clone(), viewers.clone(), token.clone());
             let (audio, listeners) = (audio.clone(), listeners.clone());
             let touch = touch.clone();
+            let status = status.clone();
+            let actions = actions.clone();
             let stories = Arc::new(stories);
             std::thread::spawn(move || {
                 for s in l.incoming().flatten() {
@@ -127,6 +156,8 @@ impl WebView {
                     let (stories, script) = (stories.clone(), script.clone());
                     let memory = memory.clone();
                     let touch = touch.clone();
+                    let status = status.clone();
+                    let actions = actions.clone();
                     std::thread::spawn(move || {
                         let _ = serve(
                             s,
@@ -135,7 +166,14 @@ impl WebView {
                             &token,
                             &audio,
                             &listeners,
-                            (stories.as_deref(), script.as_ref(), memory.as_ref(), &touch),
+                            (
+                                stories.as_deref(),
+                                script.as_ref(),
+                                memory.as_ref(),
+                                &touch,
+                                &status,
+                                &actions,
+                            ),
                         );
                     });
                 }
@@ -148,6 +186,8 @@ impl WebView {
                 listeners,
                 viewers,
                 touch,
+                status,
+                actions,
                 every: Duration::from_millis(1000 / fps.clamp(1, 60) as u64),
                 last: None,
                 addr: bound,
@@ -179,6 +219,30 @@ impl WebView {
     pub fn take_touches(&self) -> Vec<crate::touch::Gesture> {
         self.touch
             .1
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain(..)
+            .filter_map(|t| t.gesture)
+            .collect()
+    }
+
+    pub fn take_web_touches(&self) -> Vec<WebTouch> {
+        self.touch
+            .1
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain(..)
+            .collect()
+    }
+
+    pub fn set_status(&self, json: String) {
+        if let Ok(mut g) = self.status.lock() {
+            *g = json;
+        }
+    }
+
+    pub fn take_actions(&self) -> Vec<WebAction> {
+        self.actions
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .drain(..)
@@ -222,6 +286,25 @@ impl WebView {
         }
         cv.notify_all();
     }
+}
+
+/// JSON 文字列リテラルの中身として安全にエスケープする（引用符は含まない）
+pub fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = std::fmt::Write::write_fmt(&mut out, format_args!("\\u{:04x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// r104: 声の区切りの形（頭 8 バイト + 16 bit LE）
@@ -335,14 +418,14 @@ fn parse_request(line: &str) -> Option<(String, Option<String>)> {
     Some((path.to_string(), k))
 }
 
-const PAGE: &str = r#"<!doctype html><html lang="ja"><head><meta charset="utf-8">
+const PAGE: &str = r##"<!doctype html><html lang="ja"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes"><title>desk-companion</title>
 <style>html,body{margin:0;height:100%;background:#edf2f7;overflow:hidden;overscroll-behavior:none;touch-action:none}
 body{position:fixed;inset:0}
 img{position:fixed;inset:0;width:100%;height:100%;object-fit:contain;display:block;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-user-drag:none}
-#b,#a{position:fixed;bottom:12px;font:14px sans-serif;padding:8px 12px;border:0;border-radius:8px;background:#0003;color:#fff}#b{right:12px}#a{left:12px}</style></head>
-<body><img id="v" alt="" draggable="false"><button id="b">画面を点けたままにする</button><button id="a">読み聞かせの音を iPad で鳴らす</button>
+#b,#a,.act{position:fixed;font:13px sans-serif;padding:7px 11px;border:0;border-radius:999px;background:#0004;color:#fff;backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);transition:opacity .4s,background .2s}#b{bottom:12px;right:12px}#a{bottom:12px;left:12px}#st{position:fixed;top:12px;left:12px;font:12px sans-serif;padding:6px 10px;border-radius:999px;background:#0004;color:#fff;pointer-events:none;opacity:0;transition:opacity .4s}#links{position:fixed;top:46px;left:12px;display:flex;gap:6px;transition:opacity .4s}.lnk{display:none;font:12px sans-serif;padding:5px 10px;border-radius:999px;background:#0004;color:#fff;text-decoration:none;backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px)}#bar{position:fixed;top:12px;right:12px;display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;max-width:65vw;transition:opacity .4s}.act{position:static}.act.ok{background:#2d8a4ecc}.act.on{background:#b45309cc}#saybox{position:fixed;bottom:56px;left:50%;transform:translateX(-50%);display:none;gap:6px;align-items:center;width:min(92vw,420px);padding:6px 8px;border-radius:999px;background:#0007;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);z-index:10}#saybox.open{display:flex}#sayin{flex:1;min-width:0;border:0;outline:0;background:transparent;color:#fff;font:14px sans-serif;padding:4px 8px}#sayin::placeholder{color:#fff9}.hud-dim #bar,.hud-dim #b,.hud-dim #a,.hud-dim #st,.hud-dim #links{opacity:.18!important}</style></head>
+<body><img id="v" alt="" draggable="false"><div id="st"></div><div id="links"><a class="lnk" id="lmem" href="#">記憶・日記</a><a class="lnk" id="lsto" href="#">台本</a></div><div id="bar"><button class="act" id="talk">話しかける</button><button class="act" id="saybtn">入力</button><button class="act" id="look">部屋を見る</button><button class="act" id="watch" style="display:none">見守り</button><button class="act" id="play">猫じゃらし</button><button class="act" id="pomo">集中</button><button class="act" id="mute">ミュート</button></div><form id="saybox"><input id="sayin" type="text" maxlength="200" placeholder="ルナに一言送る…"><button class="act" id="saysend" type="submit">送信</button></form><button id="b">画面を点けたままにする</button><button id="a">読み聞かせの音を iPad で鳴らす</button>
 <script>
 const k=new URLSearchParams(location.search).get("k")||"";const v=document.getElementById("v");
 let ok=false;v.onload=()=>{ok=true};v.src="stream?k="+k;
@@ -380,7 +463,23 @@ v.addEventListener("contextmenu",e=>e.preventDefault());
 v.addEventListener("pointermove",tadd);
 v.addEventListener("pointercancel",()=>{tp=null});
 v.addEventListener("pointerup",e=>{if(!tp)return;tadd(e);const b=tp.join(";");tp=null;if(!b)return;fetch("touch?k="+k,{method:"POST",body:b}).then(r=>{if(r.status===404)toff=true}).catch(()=>{})});
-</script></body></html>"#;
+
+const st=document.getElementById("st");const mb=document.getElementById("mute");const wb=document.getElementById("watch");const lmem=document.getElementById("lmem");const lsto=document.getElementById("lsto");const saybox=document.getElementById("saybox");const sayin=document.getElementById("sayin");const saybtn=document.getElementById("saybtn");
+let hudT=null;const wakeHud=()=>{document.body.classList.remove("hud-dim");clearTimeout(hudT);hudT=setTimeout(()=>{if(!saybox.classList.contains("open"))document.body.classList.add("hud-dim")},6000)};
+wakeHud();document.addEventListener("pointerdown",wakeHud,{passive:true});
+const flash=(el)=>{if(!el)return;el.classList.add("ok");setTimeout(()=>el.classList.remove("ok"),700)};
+const pollSt=()=>{fetch("status?k="+k).then(r=>r.ok?r.json():null).then(d=>{if(!d)return;const ps=[];if(d.luna)ps.push("ルナ: "+d.luna);if(d.cat)ps.push("こむぎ: "+d.cat);if(d.pomo)ps.push(d.pomo);if(d.watch)ps.push(d.watch);if(ps.length){st.textContent=ps.join(" / ");st.style.opacity="1"}else{st.style.opacity="0"}if(mb){mb.textContent=d.muted?"ミュート中":"ミュート";mb.classList.toggle("on",!!d.muted)}if(wb){if(d.watch){wb.style.display="";wb.textContent=d.watch_paused?"見守り再開":"見守り停止";wb.classList.toggle("on",!!d.watch_paused)}else{wb.style.display="none"}}if(lmem){lmem.style.display=d.has_memory?"":"none";if(d.has_memory)lmem.href="memory?k="+k}if(lsto){lsto.style.display=d.has_stories?"":"none";if(d.has_stories)lsto.href="stories"+(k?"?k="+k:"")}}).catch(()=>{})};
+pollSt();setInterval(pollSt,3000);
+const act=(n,el)=>{wakeHud();flash(el);fetch("action?do="+n+"&k="+k,{method:"POST"}).then(()=>setTimeout(pollSt,300)).catch(()=>{})};
+document.getElementById("talk").onclick=(e)=>act("talk",e.currentTarget);
+document.getElementById("look").onclick=(e)=>act("look",e.currentTarget);
+document.getElementById("play").onclick=(e)=>act("play",e.currentTarget);
+document.getElementById("pomo").onclick=(e)=>act("pomo",e.currentTarget);
+wb.onclick=(e)=>act("watch",e.currentTarget);
+mb.onclick=(e)=>act("mute",e.currentTarget);
+saybtn.onclick=()=>{wakeHud();const open=saybox.classList.toggle("open");if(open){setTimeout(()=>sayin.focus(),50)}};
+saybox.onsubmit=(e)=>{e.preventDefault();wakeHud();const txt=sayin.value.trim();if(!txt)return;fetch("say?k="+k,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},body:txt}).then(r=>{if(r.ok){sayin.value="";saybox.classList.remove("open");flash(saybtn);setTimeout(pollSt,300)}}).catch(()=>{})};
+</script></body></html>"##;
 
 fn serve(
     s: TcpStream,
@@ -389,11 +488,13 @@ fn serve(
     token: &str,
     audio: &AudioShared,
     listeners: &Arc<AtomicUsize>,
-    (stories, script, memory, touch): (
+    (stories, script, memory, touch, status, actions): (
         Option<&Path>,
         Option<&crate::script_read::Remote>,
         Option<&crate::memory::page::Remote>,
         &TouchQ,
+        &StatusCell,
+        &ActionQ,
     ),
 ) -> std::io::Result<()> {
     s.set_read_timeout(Some(Duration::from_secs(5)))?;
@@ -470,6 +571,50 @@ fn serve(
     );
     if path == "/touch" {
         return touch_req(&mut s, &mut r, post, body_len, touch);
+    }
+    if path == "/status" {
+        if post {
+            return s.write_all(
+                b"HTTP/1.1 405 Method Not Allowed
+Content-Length: 0
+Connection: close
+
+",
+            );
+        }
+        let body = status.lock().map(|g| g.clone()).unwrap_or_else(|_| "{}".into());
+        return reply(&mut s, "200 OK", "application/json", body.as_bytes());
+    }
+    if path == "/action" {
+        if !post {
+            return s.write_all(
+                b"HTTP/1.1 405 Method Not Allowed
+Content-Length: 0
+Connection: close
+
+",
+            );
+        }
+        let act = match query(&first, "do").as_deref() {
+            Some("play") => Some(WebAction::Play),
+            Some("pomo") => Some(WebAction::TogglePomo),
+            Some("talk") => Some(WebAction::Talk),
+            Some("mute") => Some(WebAction::ToggleMute),
+            Some("look") => Some(WebAction::Look),
+            Some("watch") => Some(WebAction::ToggleWatch),
+            _ => None,
+        };
+        let Some(act) = act else {
+            return reply(&mut s, "400 Bad Request", "text/plain", b"unknown action");
+        };
+        let mut q = actions.lock().unwrap_or_else(|e| e.into_inner());
+        if q.len() < ACTION_KEEP {
+            q.push_back(act);
+        }
+        return s.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+    }
+    if path == "/say" {
+        return say_req(&mut s, &mut r, post, body_len, actions);
     }
     if post && path != "/stories/put" && path != "/stories/delete" && !play_post && path != "/memory/forget" {
         return s.write_all(
@@ -662,13 +807,56 @@ fn touch_req(
     if !post {
         return s.write_all(b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     }
-    let g = crate::touch::parse_points(&String::from_utf8_lossy(&body)).finish();
-    if let Some(g) = g {
+    let st = crate::touch::parse_points(&String::from_utf8_lossy(&body));
+    let wt = WebTouch {
+        gesture: st.finish(),
+        stroke: st.is_stroke(),
+        pos: st.start_pos(),
+    };
+    if wt.gesture.is_some() || wt.stroke {
         let mut q = touch.1.lock().unwrap_or_else(|e| e.into_inner());
         if q.len() < TOUCH_KEEP {
-            q.push_back(g);
+            q.push_back(wt);
         }
     }
+    s.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+}
+
+fn say_req(
+    s: &mut TcpStream,
+    r: &mut BufReader<TcpStream>,
+    post: bool,
+    body_len: Option<usize>,
+    actions: &ActionQ,
+) -> std::io::Result<()> {
+    if !post {
+        return s.write_all(
+            b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+    }
+    let n = body_len.unwrap_or(0);
+    if n > SAY_BODY_MAX {
+        return s.write_all(
+            b"HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+    }
+    let mut body = vec![0u8; n];
+    std::io::Read::read_exact(r, &mut body)?;
+    let raw = String::from_utf8_lossy(&body);
+    let cleaned: String = raw
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let text: String = cleaned.trim().chars().take(SAY_MAX_CHARS).collect();
+    let text = text.trim().to_string();
+    if text.is_empty() {
+        return reply(s, "400 Bad Request", "text/plain", b"empty text");
+    }
+    let mut q = actions.lock().unwrap_or_else(|e| e.into_inner());
+    if q.len() >= ACTION_KEEP {
+        return reply(s, "503 Service Unavailable", "text/plain", b"queue full");
+    }
+    q.push_back(WebAction::Say(text));
     s.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
 }
 
@@ -1559,5 +1747,89 @@ mod tests {
         );
         drop(c);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn status_and_action_endpoints_work_with_token() {
+        let (v, tok) = WebView::start(
+            "127.0.0.1:0",
+            5,
+            0.7,
+            Path::new("off"),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let _ = tok;
+        v.set_status(r#"{"luna":"お休み中","cat":"お出かけ中"}"#.to_string());
+        let st = ask(v.addr, "GET", "/status");
+        assert!(st.contains("200 OK") && st.contains("お出かけ中"), "{st}");
+        let bad = ask(v.addr, "GET", "/action?do=play");
+        assert!(bad.contains("405"), "{bad}");
+        let ok = ask(v.addr, "POST", "/action?do=play");
+        assert!(ok.contains("204"), "{ok}");
+        let ok2 = ask(v.addr, "POST", "/action?do=pomo");
+        assert!(ok2.contains("204"), "{ok2}");
+        let ok3 = ask(v.addr, "POST", "/action?do=talk");
+        assert!(ok3.contains("204"), "{ok3}");
+        let ok4 = ask(v.addr, "POST", "/action?do=mute");
+        assert!(ok4.contains("204"), "{ok4}");
+        assert_eq!(
+            v.take_actions(),
+            vec![
+                WebAction::Play,
+                WebAction::TogglePomo,
+                WebAction::Talk,
+                WebAction::ToggleMute,
+            ]
+        );
+        assert!(ask(v.addr, "POST", "/action?do=look").contains("204"));
+        assert!(ask(v.addr, "POST", "/action?do=watch").contains("204"));
+        assert_eq!(
+            v.take_actions(),
+            vec![WebAction::Look, WebAction::ToggleWatch]
+        );
+    }
+
+    #[test]
+    fn say_endpoint_validates_and_enqueues_text() {
+        let (v, _) = WebView::start(
+            "127.0.0.1:0",
+            5,
+            0.7,
+            Path::new("off"),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(ask(v.addr, "GET", "/say").contains("405"));
+        let post_body = |body: &str| {
+            let mut c = TcpStream::connect(v.addr).unwrap();
+            let req = format!(
+                "POST /say HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            c.write_all(req.as_bytes()).unwrap();
+            let mut res = String::new();
+            let _ = std::io::Read::read_to_string(&mut c, &mut res);
+            res
+        };
+        assert!(post_body("   ").contains("400"));
+        assert!(post_body("おはよう\n今日は寒いね").contains("204"));
+        assert_eq!(
+            v.take_actions(),
+            vec![WebAction::Say("おはよう 今日は寒いね".to_string())]
+        );
+    }
+
+    #[test]
+    fn json_escape_handles_quotes_newlines_and_control_chars() {
+        assert_eq!(
+            json_escape("ルナ「\"おかえり\"\\n」\n\t\x01"),
+            "ルナ「\\\"おかえり\\\"\\\\n」\\n\\t\\u0001"
+        );
     }
 }

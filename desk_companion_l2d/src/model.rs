@@ -10,11 +10,11 @@ use std::time::Instant;
 use desk_companion_core::{CoreModel, DynRow, StaticMesh};
 pub use desk_companion_proto::look::Framing;
 
-use crate::bands::{mesh_rows, MeshView, Scratch};
+use crate::bands::{mesh_cols, mesh_rows, MeshView, Scratch};
 use crate::curves::{CurveMotion, Target};
 use crate::params::{all_ids, ParamSet};
 use crate::physics::Physics;
-use crate::raster::{Blend, Canvas, Texture, Vtx};
+use crate::raster::{Blend, Canvas, Plate, Texture, Vtx};
 
 /// 読み込みの記録（ログに書く事実）。
 #[derive(Debug, Clone)]
@@ -47,8 +47,34 @@ pub struct L2dModel {
     set_idx: Vec<(&'static str, Option<usize>)>,
     physics: Option<Physics>,
     textures: Vec<Texture>,
+    opaque: Vec<Vec<bool>>,
     bounds: [f32; 4],
     scratch: Scratch,
+}
+
+fn opaque_tris(st: &StaticMesh, textures: &[Texture]) -> Vec<bool> {
+    let Some(tex) = usize::try_from(st.texture)
+        .ok()
+        .and_then(|t| textures.get(t))
+    else {
+        return Vec::new();
+    };
+    st.indices
+        .chunks_exact(3)
+        .map(|t| {
+            let uv: Option<Vec<[f32; 2]>> =
+                t.iter().map(|&k| st.uvs.get(k as usize).copied()).collect();
+            let Some(uv) = uv else {
+                return false;
+            };
+            let us = uv.iter().map(|p| p[0]);
+            let vs = uv.iter().map(|p| 1.0 - p[1]);
+            let lo_hi = |it: &mut dyn Iterator<Item = f32>| {
+                it.fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), x| (a.min(x), b.max(x)))
+            };
+            tex.opaque_in(lo_hi(&mut us.clone()), lo_hi(&mut vs.clone()))
+        })
+        .collect()
 }
 
 /// 1 コマの描画の記録。
@@ -191,6 +217,7 @@ impl L2dModel {
                 ];
             }
         }
+        let opaque = statics.iter().map(|st| opaque_tris(st, &textures)).collect();
         let mut blend_counts = [0usize; 3];
         for st in &statics {
             blend_counts[if st.additive() {
@@ -233,6 +260,7 @@ impl L2dModel {
                 set_idx: Vec::new(),
                 physics,
                 textures,
+                opaque,
                 bounds: b,
                 scratch: Scratch {
                     threads: std::thread::available_parallelism()
@@ -343,6 +371,42 @@ impl L2dModel {
         self.m.value(id)
     }
 
+    fn place(&self, w: usize, h: usize, framing: Framing) -> (f32, f32, f32) {
+        let [minx, miny, maxx, maxy] = self.bounds;
+        let bh = match framing {
+            Framing::Full => maxy - miny,
+            Framing::Upper(r) => (maxy - miny) * r.clamp(0.05, 1.0),
+        };
+        let bw = maxx - minx;
+        let s = match framing {
+            Framing::Full => (w as f32 / bw).min(h as f32 / bh) * 0.96,
+            Framing::Upper(_) => h as f32 / bh,
+        };
+        (s, (w as f32 - bw * s) * 0.5, (h as f32 - bh * s) * 0.5)
+    }
+
+    pub fn shown(&self) -> Vec<bool> {
+        self.dynv
+            .iter()
+            .map(|d| d.visible && d.opacity > 0.5)
+            .collect()
+    }
+
+    pub fn drawable_id(&self, i: usize) -> Option<&str> {
+        self.ids.get(i).map(|s| s.as_str())
+    }
+
+    pub fn on_screen(&self, i: usize, w: usize, h: usize, framing: Framing) -> Vec<(f32, f32)> {
+        let [minx, _, _, top] = self.bounds;
+        let (s, ox, oy) = self.place(w, h, framing);
+        self.dynv.get(i).map_or_else(Vec::new, |d| {
+            d.vertices
+                .iter()
+                .map(|p| ((p[0] - minx) * s + ox, (top - p[1]) * s + oy))
+                .collect()
+        })
+    }
+
     pub fn render(&mut self, c: &mut Canvas, bg: [f32; 3], framing: Framing) -> FrameStats {
         self.render_over(c, None, bg, framing)
     }
@@ -354,32 +418,73 @@ impl L2dModel {
         bg: [f32; 3],
         framing: Framing,
     ) -> FrameStats {
+        let plate = backdrop.map(|px| Plate {
+            px,
+            w: c.width,
+            h: c.height,
+            x: 0,
+            y: 0,
+        });
+        self.render_layered(c, plate, bg, framing, [0.0, 0.0])
+    }
+
+    pub fn render_layered(
+        &mut self,
+        c: &mut Canvas,
+        backdrop: Option<Plate>,
+        bg: [f32; 3],
+        framing: Framing,
+        shift: [f32; 2],
+    ) -> FrameStats {
+        self.render_layered_inner(c, backdrop, bg, framing, shift, false)
+    }
+
+    /// 前景カバレッジを `c.px[i][3]` に残しながら描く（環境光ティント用）。
+    pub fn render_layered_fg_alpha(
+        &mut self,
+        c: &mut Canvas,
+        backdrop: Option<Plate>,
+        bg: [f32; 3],
+        framing: Framing,
+        shift: [f32; 2],
+    ) -> FrameStats {
+        self.render_layered_inner(c, backdrop, bg, framing, shift, true)
+    }
+
+    fn render_layered_inner(
+        &mut self,
+        c: &mut Canvas,
+        backdrop: Option<Plate>,
+        bg: [f32; 3],
+        framing: Framing,
+        shift: [f32; 2],
+        fg_alpha: bool,
+    ) -> FrameStats {
         let t0 = Instant::now();
         match backdrop {
-            Some(src) if src.len() == c.width * c.height && src.len() == c.px.len() => {
-                c.fill_from(src);
+            Some(p) if p.w == c.width && p.h == c.height && p.x == 0 && p.y == 0 => {
+                if p.px.len() == c.px.len() {
+                    c.fill_from(p.px);
+                } else {
+                    c.clear(bg);
+                }
             }
-            _ => c.clear(bg),
+            Some(p) => c.fill_plate(p, bg),
+            None => c.clear(bg),
         }
-        let [minx, miny, maxx, maxy] = self.bounds;
-        let top = maxy;
-        let bh = match framing {
-            Framing::Full => maxy - miny,
-            Framing::Upper(r) => (maxy - miny) * r.clamp(0.05, 1.0),
-        };
-        let bw = maxx - minx;
-        let s = match framing {
-            Framing::Full => (c.width as f32 / bw).min(c.height as f32 / bh) * 0.96,
-            Framing::Upper(_) => c.height as f32 / bh,
-        };
-        let ox = (c.width as f32 - bw * s) * 0.5;
-        let oy = (c.height as f32 - bh * s) * 0.5;
+        if fg_alpha {
+            c.clear_alpha();
+        }
+        let [minx, _, _, top] = self.bounds;
+        let (s, ox, oy) = self.place(c.width, c.height, framing);
+        let (ox, oy) = (ox + shift[0], oy + shift[1]);
         let sc = &mut self.scratch;
         sc.order.clear();
         sc.order.extend(0..self.dynv.len());
         sc.order.sort_by_key(|&i| (self.dynv[i].render_order, i));
         sc.screen.resize_with(self.dynv.len(), Vec::new);
         sc.rows.clear();
+        sc.cols.clear();
         for ((d, st), out) in self.dynv.iter().zip(&self.statics).zip(&mut sc.screen) {
             out.clear();
             out.extend(d.vertices.iter().zip(&st.uvs).map(|(p, uv)| Vtx {
@@ -389,17 +494,20 @@ impl L2dModel {
                 v: 1.0 - uv[1],
             }));
             sc.rows.push(mesh_rows(out));
+            sc.cols.push(mesh_cols(out));
         }
         let views: Vec<MeshView> = self
             .dynv
             .iter()
             .zip(&self.statics)
-            .map(|(d, st)| MeshView {
+            .zip(&self.opaque)
+            .map(|((d, st), opaque)| MeshView {
                 visible: d.visible,
                 opacity: d.opacity,
                 texture: st.texture,
                 indices: &st.indices,
                 masks: &st.masks,
+                opaque,
                 inverted: st.inverted_mask(),
                 blend: if st.additive() {
                     Blend::Additive

@@ -502,6 +502,28 @@ pub fn digest_check(
     }
 }
 
+pub fn search_judge_eval(items: &std::path::Path, log: &mut Logger) {
+    let src = match std::fs::read_to_string(items) {
+        Ok(s) => s,
+        Err(e) => {
+            log.line(format!("問いの束を読めない（{}）: {e}", items.display()));
+            std::process::exit(2);
+        }
+    };
+    let o = desk_companion_app::search_judge::eval_jsonl(&src);
+    log.line(format!("調べるかの判断（{}）", items.display()));
+    log.line(format!("全体 {}", o.all.line()));
+    for (k, t) in &o.by_kind {
+        log.line(format!("  {k}: {}", t.line()));
+    }
+    if o.bad_lines > 0 {
+        log.line(format!("読めなかった行 {}", o.bad_lines));
+    }
+    for w in &o.wrong {
+        log.line(w.clone());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
